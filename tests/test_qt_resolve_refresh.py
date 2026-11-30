@@ -143,6 +143,19 @@ class ResolveRefreshTests(unittest.TestCase):
         self.assertNotIn("Unknown field 'has_GroupBill'", str(self.dialog.result['warnings']))
         self.assertIn('Alice', str(self.dialog.result))
 
+    def test_warning_selection_displays_content_and_fragment_location(self):
+        blob = self.cache / 'contents/header-content/versions/1.0/header-content.blob'
+        blob.write_text('<comms-cond>$Cond{"Condition":"Missing < 1","Text":"yes"}</comms-cond>')
+        self.dialog.resolve()
+        self.wait_for_jobs()
+        warning = self.dialog.tree.topLevelItem(1).child(0)
+        self.dialog.tree.setCurrentItem(warning)
+        for text in ("Unknown field 'Missing'", 'content: header-content',
+                     'layout: header', 'fragment: 1', 'condition: Missing < 1'):
+            self.assertIn(text, warning.text(0))
+            self.assertIn(text, warning.toolTip(0))
+            self.assertIn(text, self.dialog.report.toPlainText())
+
     def test_resolve_captures_current_data_and_isolates_running_snapshot(self):
         self.window.session.map_data({'show': True, 'name': 'Updated', 'address': 'New address'}, 'new data')
         resolver = self.dialog.resolver()

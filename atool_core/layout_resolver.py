@@ -5,6 +5,7 @@ from __future__ import annotations
 import html
 import json
 import re
+from contextlib import contextmanager
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -15,7 +16,7 @@ from atool_core.condition_evaluator import ConditionEvaluator
 
 _COMMS_TAG = re.compile(r"<comms-(cond|data|loop)(?:\s[^>]*)?>", re.IGNORECASE)
 _BLOCK_END = re.compile(r"</(?:p|div|tr|table|figure)>|<br\s*/?>", re.IGNORECASE)
-_HTML_TAG = re.compile(r"<[^>]+>")
+_HTML_TAG = re.compile(r"</?[A-Za-z][\w:-]*(?:\s[^<>]*?)?\s*/?>")
 _COND_HEAD = re.compile(
     r'^\s*\$Cond\s*\{\s*"Condition"\s*:\s*"(?P<condition>(?:\\.|[^"\\])*)"\s*,\s*"(?P<kind>Text|Content)"\s*:\s*"',
     re.DOTALL,
@@ -69,6 +70,7 @@ class LayoutResolver:
         self.warnings: list[str] = []
         self._field_cache: dict[str, dict[str, Any]] = {}
         self._content_stack: list[str] = []
+        self._warning_context: dict[str, Any] = {"document": document}
 
         if assembly_template is not None:
             template = assembly_template
@@ -90,6 +92,7 @@ class LayoutResolver:
             for field in template.get("Fields", [])
             if isinstance(field, dict) and field.get("Name")
         }
+        self._field_names = {name.casefold(): name for name in self.fields}
         self._relationship_conditions: dict[str, dict[tuple[str, str], list[dict[str, Any]]]] = {
             "layout": {},
             "content": {},
@@ -247,7 +250,11 @@ class LayoutResolver:
         return self.evaluator._extract_values_by_path(self.payload, path)
 
     def _field(self, name: str) -> dict[str, Any]:
+        if name not in self.fields:
+            name = self._field_names.get(name.casefold(), name)
         if name in self._field_cache:
+            if self._field_cache[name].get("unknown"):
+                self._warn(f"Unknown field {name!r}")
             return self._field_cache[name]
         if name in self.system_fields:
             result = {"name": name, "path": "(system generated)", "values": [self.system_fields[name]]}
@@ -278,7 +285,19 @@ class LayoutResolver:
             }
         return None
 
+    @contextmanager
+    def _location(self, **details):
+        previous = self._warning_context
+        self._warning_context = {**previous, **details}
+        try:
+            yield
+        finally:
+            self._warning_context = previous
+
     def _warn(self, message: str) -> None:
+        location = "; ".join(f"{key}: {value}" for key, value in self._warning_context.items())
+        if location:
+            message += f" [{location}]"
         if message not in self.warnings:
             self.warnings.append(message)
 
@@ -362,6 +381,13 @@ class LayoutResolver:
         return field["values"], field, bool(field.get("unknown"))
 
     def _condition(
+        self, expression: str, iteration_context: dict[str, Any] | None = None,
+        embedded_fields: dict[str, dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        with self._location(condition=expression):
+            return self._resolve_condition(expression, iteration_context, embedded_fields)
+
+    def _resolve_condition(
         self, expression: str, iteration_context: dict[str, Any] | None = None,
         embedded_fields: dict[str, dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
@@ -458,20 +484,36 @@ class LayoutResolver:
                 data = json.loads(marker.group(1))
                 kind = 'Text' if 'Text' in data else 'Content'
                 if all(isinstance(data.get(key), str) for key in ('Condition', kind)):
-                    return data['Condition'], kind, data[kind]
+                    condition, fragments = self._mask_embedded_markup(data['Condition'])
+                    condition = _HTML_TAG.sub('', condition)
+                    for token, fragment in fragments.items():
+                        condition = condition.replace(token, fragment)
+                    target = self._plain(data[kind]).strip() if kind == 'Content' else data[kind]
+                    return condition, kind, target
             except (ValueError, TypeError):
                 pass
         masked, fragments = self._mask_embedded_markup(inner)
-        head = _COND_HEAD.match(masked)
-        tail = re.search(r'"\s*\}\s*$', masked)
+        # Rich-text editors can split the JSON syntax across formatting runs.
+        # Match that syntax without HTML, but retain the original target markup
+        # (including paragraphs and nested Comms tags) using source offsets.
+        positions = []
+        cursor = 0
+        for tag in _HTML_TAG.finditer(masked):
+            positions.extend(range(cursor, tag.start()))
+            cursor = tag.end()
+        positions.extend(range(cursor, len(masked)))
+        syntax = ''.join(masked[index] for index in positions)
+        head = _COND_HEAD.match(syntax)
+        tail = re.search(r'"\s*\}\s*$', syntax)
         if not head or not tail or tail.start() < head.end():
             raise ValueError('Could not parse a conditional content fragment')
         condition = json.loads('"' + head.group('condition') + '"')
-        target = masked[head.end():tail.start()]
+        target = masked[positions[head.end() - 1] + 1:positions[tail.start()]]
         for token, fragment in fragments.items():
             condition = condition.replace(token, fragment)
             target = target.replace(token, fragment)
-        return condition, head.group('kind'), target
+        kind = head.group('kind')
+        return condition, kind, self._plain(target).strip() if kind == 'Content' else target
 
     def _embedded_condition(
         self, expression: str, iteration_context: dict[str, Any] | None,
@@ -508,80 +550,94 @@ class LayoutResolver:
         children: list[dict[str, Any]] = []
         output: list[str] = []
         cursor = 0
+        fragment_number = 0
         while match := _COMMS_TAG.search(markup, cursor):
-            output.append(self._plain(markup[cursor:match.start()]))
-            kind = match.group(1).lower()
-            inner_end, tag_end = self._tag_end(markup, kind, match.start())
-            inner = markup[match.end():inner_end]
-            if kind == "loop":
-                data_match = re.search(r"\$Data(\{[^}]*\})", inner, re.DOTALL)
-                try:
-                    data = json.loads(data_match.group(1)) if data_match else {}
-                except json.JSONDecodeError:
-                    data = {}
-                loop_name = str(data.get("Id", ""))
-                expected = str(iteration_context["definition"].get("$$Id", "")) if iteration_context else ""
-                if iteration_context is None or (loop_name and expected and loop_name.casefold() != expected.casefold()):
-                    warning = "Iteration context not found" if iteration_context is None else f"Iteration marker {loop_name!r} does not match {expected!r}"
-                    self._warn(warning)
-                    children.append({"kind": "loop", "name": loop_name, "passed": None, "warning": warning})
-                    output.append("[unresolved loop]")
-            elif kind == "data":
-                data_match = re.search(r"\$Data(\{[^}]*\})", inner, re.DOTALL)
-                try:
-                    data = json.loads(data_match.group(1)) if data_match else {}
-                except json.JSONDecodeError:
-                    data = {}
-                field_name = str(data.get("Id", ""))
-                field = self._iteration_field(field_name, iteration_context)
-                if field is None:
-                    field = self._field(field_name) if field_name else {"name": "", "path": "(invalid)", "values": [], "unknown": True}
-                value = _display(field["values"])
-                if data.get("BarcodeType"):
-                    value = f"[{data['BarcodeType']} barcode: {value}]" if value else "[barcode: no mapped value]"
-                transform = re.search(r"<comms-transform\b([^>]*)>", inner, re.IGNORECASE)
-                if transform:
-                    attributes = dict(re.findall(r"([\w-]+)\s*=\s*\"([^\"]*)\"", transform.group(1)))
-                    if attributes.get("type") == "substring":
-                        try:
-                            start = max(0, int(attributes.get("start", "1")) - 1)
-                            length = int(attributes.get("length", str(len(value))))
-                            value = value[start:start + length]
-                        except ValueError:
-                            self._warn(f"Invalid substring transform on {field_name}")
-                    else:
-                        self._warn(f"Unsupported transform on {field_name}: {attributes.get('type', '(unknown)')}")
-                children.append({"kind": "field", **field, "passed": bool(field["values"]) and not field.get("unknown", False), "rendered": value, "barcode_type": data.get("BarcodeType")})
-                output.append(value)
-            else:
-                try:
-                    condition_text, target_kind, target = self._conditional_fragment(inner)
-                    check, inputs = self._embedded_condition(condition_text, iteration_context, layout_context)
-                except ValueError as error:
-                    self._warn(str(error))
-                    children.append({"kind": "condition", "passed": None, "raw": inner[:300]})
+            fragment_number += 1
+            parent_fragment = self._warning_context.get('fragment')
+            fragment = f'{parent_fragment}.{fragment_number}' if parent_fragment else fragment_number
+            with self._location(fragment=fragment,
+                                line=markup.count("\n", 0, match.start()) + 1,
+                                offset=match.start()):
+                output.append(self._plain(markup[cursor:match.start()]))
+                kind = match.group(1).lower()
+                inner_end, tag_end = self._tag_end(markup, kind, match.start())
+                inner = markup[match.end():inner_end]
+                if kind == "loop":
+                    data_match = re.search(r"\$Data(\{[^}]*\})", inner, re.DOTALL)
+                    try:
+                        data = json.loads(data_match.group(1)) if data_match else {}
+                    except json.JSONDecodeError:
+                        data = {}
+                    loop_name = str(data.get("Id", ""))
+                    expected = str(iteration_context["definition"].get("$$Id", "")) if iteration_context else ""
+                    if iteration_context is None or (loop_name and expected and loop_name.casefold() != expected.casefold()):
+                        warning = "Iteration context not found" if iteration_context is None else f"Iteration marker {loop_name!r} does not match {expected!r}"
+                        self._warn(warning)
+                        children.append({"kind": "loop", "name": loop_name, "passed": None, "warning": warning})
+                        output.append("[unresolved loop]")
+                elif kind == "data":
+                    data_match = re.search(r"\$Data(\{[^}]*\})", inner, re.DOTALL)
+                    try:
+                        data = json.loads(data_match.group(1)) if data_match else {}
+                    except json.JSONDecodeError:
+                        data = {}
+                    field_name = str(data.get("Id", ""))
+                    field = self._iteration_field(field_name, iteration_context)
+                    if field is None:
+                        field = self._field(field_name) if field_name else {"name": "", "path": "(invalid)", "values": [], "unknown": True}
+                    value = _display(field["values"])
+                    if data.get("BarcodeType"):
+                        value = f"[{data['BarcodeType']} barcode: {value}]" if value else "[barcode: no mapped value]"
+                    transform = re.search(r"<comms-transform\b([^>]*)>", inner, re.IGNORECASE)
+                    if transform:
+                        attributes = dict(re.findall(r"([\w-]+)\s*=\s*\"([^\"]*)\"", transform.group(1)))
+                        if attributes.get("type") == "substring":
+                            try:
+                                start = max(0, int(attributes.get("start", "1")) - 1)
+                                length = int(attributes.get("length", str(len(value))))
+                                value = value[start:start + length]
+                            except ValueError:
+                                self._warn(f"Invalid substring transform on {field_name}")
+                        else:
+                            self._warn(f"Unsupported transform on {field_name}: {attributes.get('type', '(unknown)')}")
+                    children.append({"kind": "field", **field, "passed": bool(field["values"]) and not field.get("unknown", False), "rendered": value, "barcode_type": data.get("BarcodeType")})
+                    output.append(value)
                 else:
-                    branch: dict[str, Any] = {"kind": "condition", **check, "target_kind": target_kind,
-                                              "children": inputs}
-                    if target_kind == "Content":
-                        branch["target"] = target
-                        if check["passed"] is True:
-                            iteration = self._relationship_iteration(layout_context, target) if layout_context else None
-                            child = self._content(target, iteration=iteration, layout_context=layout_context)
-                            branch["children"].append(child)
-                            branch["rendered"] = child.get("rendered", "")
-                            if branch["rendered"]:
-                                output.append("\n" + branch["rendered"] + "\n")
-                    elif check["passed"] is True:
-                        targets, branch["rendered"] = self._markup(target, iteration_context, layout_context)
-                        branch["children"].extend(targets)
-                        output.append(branch["rendered"])
-                    children.append(branch)
+                    try:
+                        condition_text, target_kind, target = self._conditional_fragment(inner)
+                        check, inputs = self._embedded_condition(condition_text, iteration_context, layout_context)
+                    except ValueError as error:
+                        self._warn(str(error))
+                        children.append({"kind": "condition", "passed": None, "raw": inner, "warning": str(error), "location": dict(self._warning_context)})
+                    else:
+                        branch: dict[str, Any] = {"kind": "condition", **check, "target_kind": target_kind,
+                                                  "children": inputs}
+                        if target_kind == "Content":
+                            branch["target"] = target
+                            if check["passed"] is True:
+                                iteration = self._relationship_iteration(layout_context, target) if layout_context else None
+                                child = self._content(target, iteration=iteration, layout_context=layout_context)
+                                branch["children"].append(child)
+                                branch["rendered"] = child.get("rendered", "")
+                                if branch["rendered"]:
+                                    output.append("\n" + branch["rendered"] + "\n")
+                        elif check["passed"] is True:
+                            targets, branch["rendered"] = self._markup(target, iteration_context, layout_context)
+                            branch["children"].extend(targets)
+                            output.append(branch["rendered"])
+                        children.append(branch)
             cursor = tag_end
         output.append(self._plain(markup[cursor:]))
         return children, "".join(output)
 
     def _content(self, name: str, iteration: dict[str, Any] | None = None, *, layout_context: str | None = None) -> dict[str, Any]:
+        details = {"content": " -> ".join([*self._content_stack, name])}
+        if layout_context:
+            details['layout'] = layout_context
+        with self._location(**details):
+            return self._resolve_content(name, iteration, layout_context=layout_context)
+
+    def _resolve_content(self, name: str, iteration: dict[str, Any] | None = None, *, layout_context: str | None = None) -> dict[str, Any]:
         node: dict[str, Any] = {"kind": "content", "name": name, "passed": True, "children": [], "rendered": ""}
         if name in self._content_stack:
             node["passed"] = None
@@ -635,41 +691,42 @@ class LayoutResolver:
             self._content_stack.append(name)
             try:
                 for blob_path in blobs:
-                    markup = html.unescape(blob_path.read_text(encoding="utf-8"))
-                    unsupported = sorted(set(re.findall(r"<comms-(?!cond\b|data\b|loop\b|transform\b)([\w-]+)", markup, flags=re.IGNORECASE)))
-                    for tag in unsupported:
-                        self._warn(f"Unsupported comms-{tag} markup in {name}")
-                    if iteration is None:
-                        branches, rendered = self._markup(markup, layout_context=layout_context)
-                        node["children"].extend(branches)
-                    else:
-                        iteration_path = str(iteration.get("Path", ""))
-                        items = self.evaluator._extract_values_by_path(self.payload, iteration_path) if iteration_path else []
-                        loop_node: dict[str, Any] = {
-                            "kind": "loop",
-                            "name": str(iteration.get("$$Id", "")),
-                            "path": iteration_path,
-                            "passed": bool(items),
-                            "count": len(items),
-                            "children": [],
-                        }
-                        rendered_rows: list[str] = []
-                        for item_index, item in enumerate(items, start=1):
-                            context = {"definition": iteration, "item": item, "index": item_index}
-                            branches, row_rendered = self._markup(markup, context, layout_context)
-                            loop_node["children"].append({
-                                "kind": "iteration",
-                                "name": f"row {item_index}",
-                                "passed": True,
-                                "children": branches,
-                                "rendered": _clean_text(row_rendered),
-                            })
-                            if row_rendered:
-                                rendered_rows.append(row_rendered)
-                        node["children"].append(loop_node)
-                        rendered = "\n".join(rendered_rows)
-                    node["rendered"] = _clean_text("\n".join(filter(None, [node["rendered"], rendered])))
-                    node.setdefault("blobs", []).append(str(blob_path))
+                    with self._location(blob=str(blob_path)):
+                        markup = html.unescape(blob_path.read_text(encoding="utf-8"))
+                        unsupported = sorted(set(re.findall(r"<comms-(?!cond\b|data\b|loop\b|transform\b)([\w-]+)", markup, flags=re.IGNORECASE)))
+                        for tag in unsupported:
+                            self._warn(f"Unsupported comms-{tag} markup in {name}")
+                        if iteration is None:
+                            branches, rendered = self._markup(markup, layout_context=layout_context)
+                            node["children"].extend(branches)
+                        else:
+                            iteration_path = str(iteration.get("Path", ""))
+                            items = self.evaluator._extract_values_by_path(self.payload, iteration_path) if iteration_path else []
+                            loop_node: dict[str, Any] = {
+                                "kind": "loop",
+                                "name": str(iteration.get("$$Id", "")),
+                                "path": iteration_path,
+                                "passed": bool(items),
+                                "count": len(items),
+                                "children": [],
+                            }
+                            rendered_rows: list[str] = []
+                            for item_index, item in enumerate(items, start=1):
+                                context = {"definition": iteration, "item": item, "index": item_index}
+                                branches, row_rendered = self._markup(markup, context, layout_context)
+                                loop_node["children"].append({
+                                    "kind": "iteration",
+                                    "name": f"row {item_index}",
+                                    "passed": True,
+                                    "children": branches,
+                                    "rendered": _clean_text(row_rendered),
+                                })
+                                if row_rendered:
+                                    rendered_rows.append(row_rendered)
+                            node["children"].append(loop_node)
+                            rendered = "\n".join(rendered_rows)
+                        node["rendered"] = _clean_text("\n".join(filter(None, [node["rendered"], rendered])))
+                        node.setdefault("blobs", []).append(str(blob_path))
             finally:
                 self._content_stack.pop()
             if not blobs:
@@ -681,6 +738,10 @@ class LayoutResolver:
         return node
 
     def _layout(self, name: str, uuid: str, trail: tuple[str, ...] = ()) -> dict[str, Any]:
+        with self._location(layout=name):
+            return self._resolve_layout(name, uuid, trail)
+
+    def _resolve_layout(self, name: str, uuid: str, trail: tuple[str, ...] = ()) -> dict[str, Any]:
         node: dict[str, Any] = {"kind": "layout", "name": name, "uuid": uuid, "passed": True, "children": []}
         if uuid in trail:
             node["passed"] = None

@@ -481,7 +481,84 @@ class LayoutResolverTests(unittest.TestCase):
         branches, rendered = resolver._markup(unknown)
         self.assertIsNone(branches[0]['passed'])
         self.assertEqual(rendered, '')
-        self.assertIn("Unknown field 'Missing'", resolver.warnings)
+        self.assertIn("Unknown field 'Missing'", '\n'.join(resolver.warnings))
+
+    def test_rich_text_runs_in_conditional_syntax(self) -> None:
+        template = {'Documents': [{'$$Id': 'Doc'}], 'Fields': [
+            {'Name': name, 'Path': '$.' + name}
+            for name in ('isEnglishBill', 'isChineseBill', 'isBillCopySimple', 'DC350', 'DC8')
+        ]}
+        span = '<span style="color:rgb(29,28,29);font-size:8pt;">'
+        cases = [
+            ('isEnglishBill empty false && </span>' + span + 'isBillCopySimple==0', 'Text', '<p>First</p><p>copy</p>', 'First\ncopy'),
+            ('isEnglishBill empty false && </span>' + span + 'isBillCopySimple>0', 'Text', 'Extra copy', ''),
+            ('isChineseBill empty false && isBillCopySimple==0', 'Text', '<span class="Ming">繳賬號碼：</span>', '繳賬號碼：'),
+            ('isChineseBill empty false && DC350 empty false && DC8 <= 0.0', '</span>' + span + 'Content', 'address-content', 'Main St'),
+        ]
+        for expression, kind, target, expected in cases:
+            with self.subTest(expression=expression):
+                markup = ('<comms-cond>' + span + '$Cond{"Condition":"' + expression
+                          + '",</span>' + span + '"' + kind + '":"' + target
+                          + '"}</span></comms-cond>')
+                resolver = LayoutResolver(self.cache, 'Pkg', 'Doc', {
+                    'isEnglishBill': True, 'isChineseBill': True, 'isBillCopySimple': 0,
+                    'DC350': 1, 'DC8': 0, 'address': 'Main St',
+                }, assembly_template={**template, 'Fields': [*template['Fields'], {'Name': 'Address', 'Path': '$.address'}]})
+                branches, rendered = resolver._markup(markup)
+                self.assertIs(branches[0]['passed'], bool(expected))
+                self.assertEqual(rendered.strip(), expected)
+                self.assertEqual(resolver.warnings, [])
+
+    def test_field_names_match_case_insensitively_in_conditions_and_data(self) -> None:
+        resolver = LayoutResolver(self.cache, 'Pkg', 'Doc', {'manual': 0}, assembly_template={
+            'Documents': [{'$$Id': 'Doc'}],
+            'Fields': [{'Name': 'isBillManual', 'Path': '$.manual'}],
+        })
+        for expression in ('isBillManual < 1', 'isbillManual < 1'):
+            self.assertTrue(resolver._condition(expression)['passed'])
+        nodes, rendered = resolver._markup('<comms-data>$Data{"Id":"isbillManual"}</comms-data>')
+        self.assertEqual(rendered, '0')
+        self.assertEqual(nodes[0]['name'], 'isBillManual')
+        self.assertEqual(resolver.warnings, [])
+
+    def test_valid_json_condition_with_formatting_keeps_nested_target_markup(self) -> None:
+        resolver = LayoutResolver(self.cache, 'Pkg', 'Doc', {'name': 'Alice'})
+        target = '<p>Dear <comms-data>$Data{"Id":"Name"}</comms-data></p><p>Welcome</p>'
+        markup = '<comms-cond>$Cond' + json.dumps({
+            'Condition': '<span>Name</span> empty false', 'Text': target,
+        }) + '</comms-cond>'
+        nodes, rendered = resolver._markup(markup)
+        self.assertTrue(nodes[0]['passed'])
+        self.assertEqual(rendered, 'Dear Alice\nWelcome\n')
+        self.assertEqual(resolver.warnings, [])
+
+    def test_warnings_identify_each_content_fragment_even_for_cached_unknown_fields(self) -> None:
+        for name in ('header-content', 'address-content'):
+            (self.cache / f'contents/{name}/versions/1.0/{name}.blob').write_text(
+                '<p>intro</p>\n<noscript></noscript>'
+                '<comms-cond>$Cond{"Condition":"Missing < 1","Text":"yes"}</comms-cond>\n'
+                '<comms-cond>$Cond{"Condition":"Missing > 1","Text":"no"}</comms-cond>\n'
+                '<comms-cond>$Cond{broken}</comms-cond>')
+        resolver = LayoutResolver(self.cache, 'Pkg', 'Doc', {'show': True})
+        result = resolver.resolve('header')
+        resolver._content('address-content', layout_context='another-layout')
+        for name, layout in (('header-content', 'header'), ('address-content', 'another-layout')):
+            warnings = [warning for warning in resolver.warnings if f'content: {name};' in warning]
+            self.assertEqual(len(warnings), 3)
+            for index, warning in enumerate(warnings, 1):
+                self.assertIn(f'fragment: {index}', warning)
+                self.assertIn(f'layout: {layout}', warning)
+                self.assertIn('document: Doc', warning)
+                self.assertIn(f'{name}.blob', warning)
+            self.assertIn('condition: Missing < 1', warnings[0])
+            self.assertIn('line: 2', warnings[0])
+        malformed = result['layout']['children'][0]['children'][2]
+        self.assertEqual(malformed['raw'], '$Cond{broken}')
+        self.assertEqual(malformed['location']['fragment'], 3)
+        self.assertIn('Could not parse', malformed['warning'])
+
+    def test_plain_text_preserves_comparison_symbols(self) -> None:
+        self.assertEqual(LayoutResolver._plain('<p>value < 1 and other > 0</p>'), 'value < 1 and other > 0\n')
 
     def test_wrapped_filtered_length_counts_matches_in_nested_bill_arrays(self) -> None:
         path = "$.length($..billCalcLineList[?(@.cmElements.chargeType=='EC')].length())"
