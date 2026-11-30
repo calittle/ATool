@@ -8,12 +8,86 @@ from pathlib import Path
 from atool_core.jsonpath_preflight import require_valid_length_paths
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QComboBox, QDialog, QFormLayout, QHBoxLayout, QLabel, QMessageBox, QPlainTextEdit, QPushButton, QVBoxLayout
+from PySide6.QtWidgets import QComboBox, QDialog, QFormLayout, QHBoxLayout, QLabel, QMessageBox, QPlainTextEdit, QPushButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout
 
 from .configuration import config_label, filtered_configs, normalize_configs
 from .session import PackageSession, read_json
 from .shared_packages import bundle_hashes, bundle_paths, copy_bundle_files, encode, manifest, names
 from .storage import write_files
+
+
+class PublishReviewDialog(QDialog):
+    """Review the dry-run destination and upload plan before a remote write."""
+    def __init__(self, workspace, value, config_id):
+        super().__init__(workspace)
+        self.setWindowTitle('Publish Package to Comms')
+        self.setWindowModality(Qt.WindowModality.WindowModal)
+        self.resize(720, 440)
+        layout = QVBoxLayout(self)
+        heading = QLabel('Review package changes')
+        heading.setStyleSheet('font-weight: bold;')
+        layout.addWidget(heading)
+        form = QFormLayout()
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
+        context = workspace.publish_context
+        package, version = names(manifest(context['root']))
+
+        def detail(title, text):
+            label = QLabel(str(text))
+            label.setTextFormat(Qt.TextFormat.PlainText)
+            label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            label.setWordWrap(True)
+            label.setMinimumWidth(0)
+            form.addRow(title, label)
+
+        detail('Package', value.get('package') or package)
+        detail('Version', value.get('version') or version)
+        detail('Comms session', context['source_alias'])
+        config = value.get('configId')
+        selected = context.get('selected_config', {})
+        if not isinstance(config, dict):
+            config = dict(selected, resolved=config or config_id)
+        config_names = list(dict.fromkeys(str(config[key]) for key in ('shortName', 'name') if config.get(key)))
+        detail('Configuration', ' — '.join(config_names) or config_label(selected) or config_id)
+        detail('Configuration ID', config.get('resolved') or config.get('id') or config_id)
+        layout.addLayout(form)
+
+        self.changes = QTreeWidget()
+        self.changes.setRootIsDecorated(False)
+        self.changes.setHeaderLabels(['Component', 'Changes', 'Upload'])
+        self.changes.setColumnWidth(0, 290)
+        self.changes.setColumnWidth(1, 160)
+        self.changes.setMinimumHeight(120)
+        changes = value.get('changes')
+        changes = changes if isinstance(changes, dict) else {}
+        plan = value.get('uploadPlan')
+        plan = plan if isinstance(plan, dict) else {}
+        labels = {'assemblyTemplate': 'Assembly template', 'versionMaster': 'Version master',
+                  'documentAssociations': 'Document associations', 'package': 'Package',
+                  'manifest': 'Package manifest'}
+        for key in dict.fromkeys([*changes, *plan]):
+            if not changes.get(key) and not plan.get(key):
+                continue
+            item = QTreeWidgetItem([labels.get(key, str(key)),
+                                   'Changed' if changes.get(key) else 'Unchanged' if key in changes else 'Not reported',
+                                   ('Planned' if plan.get(key) else 'Not planned') if plan else 'Not reported'])
+            for column in range(3):
+                item.setToolTip(column, item.text(column))
+            self.changes.addTopLevelItem(item)
+        layout.addWidget(self.changes, 1)
+        layout.addWidget(QLabel('Publish these changes to Comms?'))
+        row = QHBoxLayout()
+        row.addStretch()
+        self.cancel_button = QPushButton('Cancel')
+        self.cancel_button.setDefault(True)
+        self.publish_button = QPushButton('Publish')
+        self.publish_button.setAutoDefault(False)
+        self.cancel_button.clicked.connect(self.reject)
+        self.publish_button.clicked.connect(self.accept)
+        row.addWidget(self.cancel_button)
+        row.addWidget(self.publish_button)
+        layout.addLayout(row)
 
 
 class PublishConfigDialog(QDialog):
@@ -56,6 +130,7 @@ class PublishConfigDialog(QDialog):
     def submit(self):
         config=self.config.currentData()
         if config and self.workspace.set_active_config(config):
+            self.workspace.publish_context['selected_config']=copy.deepcopy(config)
             self.workspace.publish_context['started']=True
             self.accept()
             self.workspace.publish_dry_run(config['id'])
@@ -219,8 +294,12 @@ class PackagePublishActions:
                 self.notify_publish_success(config,no_changes=True)
                 self.finish_publish()
                 return
-            summary=self.publish_summary(result.value)
-            if QMessageBox.question(self,'Confirm Comms Publish',summary+'\n\nPublish these changes to Comms?',QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)!=QMessageBox.StandardButton.Yes:
+            self.publish_review_dialog=PublishReviewDialog(self,result.value,config)
+            try:
+                accepted=self.publish_review_dialog.exec()==QDialog.DialogCode.Accepted
+            finally:
+                self.publish_review_dialog.deleteLater()
+            if not accepted:
                 self.finish_publish()
                 return
             self.publish_commit(config)

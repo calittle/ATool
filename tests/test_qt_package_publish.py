@@ -4,8 +4,10 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from PySide6.QtCore import QObject, QSettings, Signal
-from PySide6.QtWidgets import QApplication, QMessageBox
+from PySide6.QtCore import QObject, QSettings, QTimer, Qt, Signal
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QDialog, QLabel, QMessageBox
+from atool_qt.package_publish import PublishReviewDialog
 from atool_qt.occs import CommandResult
 from atool_qt.shared_packages import encode, json_object
 from atool_qt.user_settings import UserSettings
@@ -50,6 +52,9 @@ class PublishTests(unittest.TestCase):
         reporter=patch.object(self.window,'report_error',side_effect=lambda title,message:self.errors.append((title,message)))
         reporter.start()
         self.addCleanup(reporter.stop)
+        review = patch.object(PublishReviewDialog, 'exec', return_value=QDialog.DialogCode.Accepted)
+        self.review = review.start()
+        self.addCleanup(review.stop)
         self.addCleanup(self.close)
 
     def close(self):
@@ -229,7 +234,7 @@ class PublishTests(unittest.TestCase):
                         self.window.publish_config_dialog.reject()
                     else:
                         self.window.publish_config_dialog.submit()
-                        with patch.object(QMessageBox,'question',return_value=QMessageBox.StandardButton.No):
+                        with patch.object(PublishReviewDialog,'exec',return_value=QDialog.DialogCode.Rejected):
                             self.complete(1,{'changes':{'assemblyTemplate':outcome=='decline-review'}})
                 self.assertIsNone(self.window.publish_context)
                 self.assertIsNone(self.window.shared_store().entry(target['package_dir'])['lock'])
@@ -259,11 +264,86 @@ class PublishTests(unittest.TestCase):
         self.assertEqual(2,len(self.calls))
         self.assertFalse(stage.exists())
         self.assertTrue(self.window.documents.isEnabled())
+        self.review.assert_not_called()
+
+    def test_review_shows_destination_and_distinguishes_changes_from_uploads(self):
+        self.begin()
+        def review():
+            dialog = self.window.publish_review_dialog
+            labels = [label.text() for label in dialog.findChildren(QLabel)]
+            self.assertIn('Bill', labels)
+            self.assertIn('2', labels)
+            self.assertIn('np', labels)
+            self.assertEqual(labels.count('andy30Nov26-1'), 1)
+            self.assertIn('459', labels)
+            rows = [[dialog.changes.topLevelItem(i).text(column) for column in range(3)]
+                    for i in range(dialog.changes.topLevelItemCount())]
+            self.assertEqual(rows, [['Assembly template', 'Changed', 'Planned'],
+                                    ['Version master', 'Unchanged', 'Planned'],
+                                    ['futureComponent', 'Changed', 'Not planned']])
+            self.assertTrue(dialog.cancel_button.isDefault())
+            self.assertFalse(dialog.publish_button.isDefault())
+            QTimer.singleShot(0, dialog.publish_button.click)
+            return QDialog.exec(dialog)
+        self.review.side_effect = review
+        self.complete(1, {'configId': {'shortName': 'andy30Nov26-1', 'name': 'andy30Nov26-1', 'resolved': '459'},
+                          'changes': {'assemblyTemplate': True, 'versionMaster': False, 'futureComponent': True},
+                          'uploadPlan': {'assemblyTemplate': True, 'versionMaster': True}})
+        self.assertEqual(3, len(self.calls))
+        self.assertNotIn('--dry-run', self.calls[2]['args'])
+
+    def test_review_cancel_escape_and_window_close_never_publish(self):
+        for action in ('cancel', 'escape', 'close'):
+            with self.subTest(action=action):
+                self.calls.clear()
+                context = self.begin()
+                def review():
+                    dialog = self.window.publish_review_dialog
+                    if action == 'cancel':
+                        callback = dialog.cancel_button.click
+                    elif action == 'escape':
+                        callback = lambda: QTest.keyClick(dialog, Qt.Key.Key_Escape)
+                    else:
+                        callback = dialog.close
+                    QTimer.singleShot(0, callback)
+                    return QDialog.exec(dialog)
+                self.review.side_effect = review
+                self.complete(1, {'changes': {'assemblyTemplate': True}})
+                self.assertEqual(2, len(self.calls))
+                self.assertIsNone(self.window.publish_context)
+                self.assertFalse(context['stage'].exists())
+
+    def test_review_uses_selected_config_when_response_omits_details(self):
+        self.begin()
+        def review():
+            dialog = self.window.publish_review_dialog
+            labels = [label.text() for label in dialog.findChildren(QLabel)]
+            self.assertIn('CFG11', labels)
+            self.assertIn('11', labels)
+            self.assertEqual('Not reported', dialog.changes.topLevelItem(0).text(2))
+            return QDialog.DialogCode.Rejected
+        self.review.side_effect = review
+        self.complete(1, {'changes': {'assemblyTemplate': True}})
+        self.assertEqual(2, len(self.calls))
+
+    def test_file_changes_while_review_is_open_block_publish(self):
+        context = self.begin()
+        def review():
+            path = context['root'] / 'assembly-template.json'
+            value = json_object(path)
+            value['changedDuringReview'] = True
+            path.write_bytes(encode(value))
+            return QDialog.DialogCode.Accepted
+        self.review.side_effect = review
+        self.complete(1, {'changes': {'assemblyTemplate': True}})
+        self.assertEqual(2, len(self.calls))
+        self.assertIsNone(self.window.publish_context)
+        self.assertIn('changed after', self.errors[-1][1])
 
     def test_declining_review_and_cancellation_clean_snapshot(self):
         context=self.begin()
         stage=context['stage']
-        with patch.object(QMessageBox,'question',return_value=QMessageBox.StandardButton.No):
+        with patch.object(PublishReviewDialog,'exec',return_value=QDialog.DialogCode.Rejected):
             self.complete(1,{'changes':{'assemblyTemplate':True}})
         self.assertEqual(2,len(self.calls))
         self.assertFalse(stage.exists())
