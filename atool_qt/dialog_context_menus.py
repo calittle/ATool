@@ -2,7 +2,7 @@
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QDialog, QPushButton
 
-from .context_menus import branch_actions, command, copy_action, tree_actions
+from .context_menus import branch_actions, command, copy_action, download_to_cache_action, tree_actions
 
 ROLE = Qt.ItemDataRole.UserRole
 
@@ -35,6 +35,23 @@ def populate_dialog_tree(menu, tree, item):
     kind = type(dialog).__name__
     value = item.data(0, ROLE) if item else None
     workspace = getattr(dialog, 'workspace', None)
+    if item and workspace:
+        target = None
+        if kind in ('CatalogDialog', 'PackagePicker') and isinstance(value, dict):
+            target = ('Document' if kind == 'CatalogDialog' else 'Package', value.get('shortName'))
+        elif kind == 'VersionPicker':
+            target = ('Package', dialog.package)
+        elif kind == 'SharedPicker' and isinstance(value, dict):
+            target = ('Package', value.get('package_name'))
+        elif kind == 'ResolveDialog' and isinstance(value, dict):
+            target = (value.get('kind'), value.get('name'))
+        elif kind == 'ConfigObjectsDialog' and isinstance(value, dict):
+            target = (value.get('resource_type'), value.get('resource_name'))
+        if target:
+            options = {'session_alias': dialog.session_alias} if hasattr(dialog, 'session_alias') else {}
+            download_to_cache_action(menu, workspace, *target, len(tree.selectedItems()) == 1, **options)
+            if kind == 'ConfigObjectsDialog' and target[0] and target[1]:
+                copy_action(menu, 'Copy Name', target[1])
     if item and workspace and hasattr(workspace, 'compare_versions'):
         if kind == 'PackagePicker':
             command(menu, 'Compare Versions…', lambda: workspace.compare_versions('Package', item.text(0)))
@@ -126,6 +143,11 @@ def populate_language_table(menu, table, index):
     if dialog is not None and type(dialog).__name__ == 'SettingsDialog' and table is dialog.language_table:
         command(menu, 'Add Row', dialog.add_language_row)
         command(menu, 'Remove Selected Rows', dialog.remove_language_rows, index.isValid())
+    if (dialog is not None and type(dialog).__name__ == 'SettingsDialog'
+            and table is dialog.package_language_table and index.isValid()):
+        item = table.item(index.row(), 0)
+        if item:
+            download_to_cache_action(menu, dialog.workspace, 'Package', item.text())
 
 
 def populate_text_commands(menu, control):
@@ -133,6 +155,16 @@ def populate_text_commands(menu, control):
     if dialog is None:
         return
     kind = type(dialog).__name__
+    workspace = getattr(dialog, 'workspace', None)
+    if workspace:
+        if kind in ('ResourceDialog', 'ResourceCompareDialog') and control is dialog.resource_name:
+            download_to_cache_action(menu, workspace, dialog.resource_type.currentText(), control.text())
+        elif kind == 'ResourceDialog' and control is dialog.recent:
+            entry = dialog.recent.currentData()
+            if isinstance(entry, dict):
+                download_to_cache_action(menu, workspace, entry.get('type'), entry.get('name'))
+        elif kind == 'ResolveDialog' and control in (dialog.layout_picker, dialog.layout_picker.lineEdit()):
+            download_to_cache_action(menu, workspace, 'Layout', dialog.layout_picker.currentText())
     if kind == 'SettingsDialog':
         for key, widget in dialog.controls.items():
             if control is widget and key in dialog.browse_controls:

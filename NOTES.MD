@@ -4,6 +4,12 @@
 
 Changes since the published v2.7.0 artifacts (source snapshot `19fb321`).
 
+- Add right-click Download to Cache for named Package, Layout, Document,
+  Content, Chart, Style, and Font resources across managers, resource inputs,
+  package pickers, Config Objects, resolution results, and technical-design
+  references. Use the configured Comms Cache Folder and preserve the source
+  session, including a Config Objects dialog's selected environment. Reuse the
+  existing download progress, cancellation, error reporting, and recent list.
 - Identify validation issues by manager and named document, layout, content,
   iterator, field, or clause instead of presenting only JSON array indexes.
   Group findings under their authored expression and identify the affected

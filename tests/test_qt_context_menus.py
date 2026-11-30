@@ -103,7 +103,7 @@ class ContextMenuTests(unittest.TestCase):
             with self.subTest(resource_type=resource_type):
                 menu = self.menu(tree, item)
                 with patch.object(w, 'run_comms_operation') as run:
-                    action(menu, 'Download Resource').trigger()
+                    action(menu, 'Download to Cache').trigger()
                 run.assert_called_once_with('Download ' + resource_type,
                     ['get-' + resource_type.lower(), name, '--output', str(cache / (resource_type.lower() + 's'))],
                     channel='resources')
@@ -113,23 +113,157 @@ class ContextMenuTests(unittest.TestCase):
         w = self.window
         for tree in (w.documents.tree, w.layouts.tree):
             menu = self.menu(tree, None)
-            self.assertNotIn('Download Resource', [entry.text() for entry in menu.actions()])
+            self.assertNotIn('Download to Cache', [entry.text() for entry in menu.actions()])
         select_target(w.documents.tree, w.documents.tree.topLevelItem(0))
         for name in ('Rows', 'RowValue'):
             tree, item = w.layouts.tree, self.layout(name)
             menu = self.menu(tree, item)
-            self.assertNotIn('Download Resource', [entry.text() for entry in menu.actions()])
+            self.assertNotIn('Download to Cache', [entry.text() for entry in menu.actions()])
         tree = w.layouts.tree
         select_target(tree, self.layout('Header'))
         self.layout('Body').setSelected(True)
         menu = self.menu(tree, self.layout('Header'))
-        self.assertFalse(action(menu, 'Download Resource').isEnabled())
+        self.assertFalse(action(menu, 'Download to Cache').isEnabled())
+
+    def test_resource_name_inputs_offer_all_seven_types_and_capture_the_name(self):
+        from atool_qt.resource_actions import ResourceDialog, RESOURCE_TYPES
+        w = self.window
+        dialog = ResourceDialog(w, True)
+        self.addCleanup(dialog.deleteLater)
+        for kind, *_ in RESOURCE_TYPES:
+            with self.subTest(kind=kind):
+                dialog.resource_type.setCurrentText(kind)
+                dialog.resource_name.setText('Selected Resource')
+                menu = w.context_menus.control_menu(dialog.resource_name)
+                self.addCleanup(menu.deleteLater)
+                dialog.resource_name.setText('Changed after menu opened')
+                with patch.object(w, 'download_resource') as download:
+                    action(menu, 'Download to Cache').trigger()
+                download.assert_called_once_with(kind, 'Selected Resource')
+
+    def test_content_style_package_and_property_names_download_to_cache(self):
+        w = self.window
+        for tree, item, kind, name in (
+            (w.content.browser, QTreeWidgetItem(w.content.browser, ['Body', 'Text']), 'Content', 'Body'),
+            (w.content.styles, QTreeWidgetItem(w.content.styles, ['Heading', 'h1']), 'Style', 'Heading'),
+        ):
+            menu = self.menu(tree, item)
+            with patch.object(w, 'download_resource') as download:
+                action(menu, 'Download to Cache').trigger()
+            download.assert_called_once_with(kind, name)
+        for control, kind, name in ((w.package_label, 'Package', self.session.name),
+                                    (w.documents.name, 'Document', 'Notice')):
+            menu = w.context_menus.control_menu(control)
+            self.addCleanup(menu.deleteLater)
+            with patch.object(w, 'download_resource') as download:
+                action(menu, 'Download to Cache').trigger()
+            download.assert_called_once_with(kind, name)
+        self.assertNotIn('Download to Cache', [entry.text() for entry in
+            w.context_menus.control_menu(w.fields.name).actions()])
+
+    def test_config_inventory_all_resource_types_preserve_dialog_session(self):
+        from atool_qt.config_objects import ConfigObjectsDialog
+        from atool_qt.resource_actions import RESOURCE_TYPES
+        w = self.window
+        w.comms.settings.payload['occs']['session_alias'] = 'np'
+        with patch.object(ConfigObjectsDialog, 'load_objects'):
+            dialog = ConfigObjectsDialog(w, {'id': '441'}, 'pp')
+        self.addCleanup(dialog.close)
+        self.addCleanup(dialog.report_folder.cleanup)
+        dialog.show_report({'attachedRows': [{'domainNameDisplay': kind, 'name': kind + 'Name'}
+                                            for kind, *_ in RESOURCE_TYPES],
+                            'registryChanges': [{'label': 'Standalone Font', 'name': 'FontName'},
+                                                {'label': 'Field', 'name': 'NotAResource'}],
+                            'deepChains': [{'packageVersion': {'name': 'Bills'},
+                                            'documentVersion': {'name': 'Invoice', 'layouts': [{'name': 'Main'}]}}]})
+        for index, (kind, *_) in enumerate(RESOURCE_TYPES):
+            menu = self.menu(dialog.objects, dialog.objects.topLevelItem(index))
+            with patch.object(w, 'download_resource') as download:
+                action(menu, 'Download to Cache').trigger()
+            download.assert_called_once_with(kind, kind + 'Name', session_alias='pp')
+        for tree, item, kind, name in (
+            (dialog.changes, dialog.changes.topLevelItem(0), 'Font', 'FontName'),
+            (dialog.dependencies, dialog.dependencies.topLevelItem(0), 'Package', 'Bills'),
+            (dialog.dependencies, dialog.dependencies.topLevelItem(0).child(0), 'Document', 'Invoice'),
+            (dialog.dependencies, dialog.dependencies.topLevelItem(0).child(0).child(0), 'Layout', 'Main'),
+        ):
+            menu = self.menu(tree, item)
+            with patch.object(w, 'download_resource') as download:
+                action(menu, 'Download to Cache').trigger()
+            download.assert_called_once_with(kind, name, session_alias='pp')
+        menu = self.menu(dialog.changes, dialog.changes.topLevelItem(1))
+        self.assertNotIn('Download to Cache', [entry.text() for entry in menu.actions()])
+
+    def test_package_dialogs_and_resource_comparison_offer_cache_download(self):
+        from atool_qt.package_downloads import PackagePicker, VersionPicker
+        from atool_qt.resource_compare import ResourceCompareDialog
+        w = self.window
+        for dialog in (PackagePicker(w, [{'shortName': 'Bills', 'uuid': 'uuid', 'name': 'Bills', 'description': ''}]),
+                       VersionPicker(w, 'Bills', [{'shortName': '1.0'}])):
+            self.addCleanup(dialog.deleteLater)
+            menu = self.menu(dialog.tree, dialog.tree.topLevelItem(0))
+            with patch.object(w, 'download_resource') as download:
+                action(menu, 'Download to Cache').trigger()
+            download.assert_called_once_with('Package', 'Bills')
+        dialog = ResourceCompareDialog(w, 'Chart', 'UsageChart')
+        self.addCleanup(dialog.close)
+        menu = w.context_menus.control_menu(dialog.resource_name)
+        self.addCleanup(menu.deleteLater)
+        with patch.object(w, 'download_resource') as download:
+            action(menu, 'Download to Cache').trigger()
+        download.assert_called_once_with('Chart', 'UsageChart')
+
+    def test_technical_design_resource_names_and_resolved_items_offer_download(self):
+        from atool_qt.td_profile_editor import ProfilePlanEditor
+        from atool_qt.data_actions import ResolveDialog
+        w = self.window
+        editor = ProfilePlanEditor(w)
+        self.addCleanup(editor.deleteLater)
+        editor.package.setCurrentText('Bills')
+        for control in (editor.package, editor.package.lineEdit()):
+            menu = w.context_menus.control_menu(control)
+            self.addCleanup(menu.deleteLater)
+            with patch.object(w, 'download_resource') as download:
+                action(menu, 'Download to Cache').trigger()
+            download.assert_called_once_with('Package', 'Bills')
+        row = QTreeWidgetItem(editor.references, ['Notice'])
+        menu = self.menu(editor.references, row)
+        with patch.object(w, 'download_resource') as download:
+            action(menu, 'Download to Cache').trigger()
+        download.assert_called_once_with('Document', 'Notice')
+        row = QTreeWidgetItem(editor.tree, ['Case', '', '', '', 'Notice, Invoice'])
+        menu = self.menu(editor.tree, row)
+        downloads = action(menu, 'Download to Cache').menu()
+        with patch.object(w, 'download_resource') as download:
+            action(downloads, 'Invoice').trigger()
+        download.assert_called_once_with('Document', 'Invoice')
+        with patch.object(ResolveDialog, 'refresh_layouts'):
+            dialog = ResolveDialog(w)
+        self.addCleanup(dialog.deleteLater)
+        row = QTreeWidgetItem(dialog.tree, ['Body', 'Content'])
+        row.setData(0, Qt.ItemDataRole.UserRole, {'kind': 'content', 'name': 'Body'})
+        menu = self.menu(dialog.tree, row)
+        with patch.object(w, 'download_resource') as download:
+            action(menu, 'Download to Cache').trigger()
+        download.assert_called_once_with('Content', 'Body')
+
+    def test_cache_download_obeys_busy_state_and_captures_the_source_session(self):
+        w = self.window
+        w.comms.settings.payload['occs']['session_alias'] = 'np'
+        with patch.object(w, 'package_busy', return_value=True):
+            menu = self.menu(w.documents.tree, w.documents.tree.topLevelItem(0))
+            self.assertFalse(action(menu, 'Download to Cache').isEnabled())
+        menu = self.menu(w.documents.tree, w.documents.tree.topLevelItem(0))
+        w.comms.settings.payload['occs']['session_alias'] = 'pp'
+        with patch.object(w, 'download_resource') as download:
+            action(menu, 'Download to Cache').trigger()
+        download.assert_called_once_with('Document', 'Notice', session_alias='np')
 
     def test_download_resource_reports_missing_cache_setting(self):
         w = self.window
         menu = self.menu(w.layouts.tree, self.layout('Body'))
         with patch.object(w, 'report_error') as report, patch.object(w, 'run_comms_operation') as run:
-            action(menu, 'Download Resource').trigger()
+            action(menu, 'Download to Cache').trigger()
         run.assert_not_called()
         self.assertEqual(report.call_args.args[0], 'Download Resource')
         self.assertIn('Comms Cache Folder', report.call_args.args[1])

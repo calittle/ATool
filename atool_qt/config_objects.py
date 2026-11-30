@@ -1,5 +1,7 @@
 """Read-only configuration inventory from the CLI preflight report."""
 import tempfile
+from PySide6.QtCore import Qt
+from .resource_actions import canonical_resource_type
 
 from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QHBoxLayout, QLabel, QLineEdit,
                               QPushButton, QTabWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout)
@@ -98,24 +100,35 @@ class ConfigObjectsDialog(QDialog):
         for tree in (self.objects, self.changes, self.dependencies):
             tree.clear()
         for row in report.get('attachedRows', []):
-            QTreeWidgetItem(self.objects, [str(row.get(key) or '') for key in
-                                          ('domainNameDisplay', 'name', 'versionName', 'statusCode', 'recUuid')])
+            item = QTreeWidgetItem(self.objects, [str(row.get(key) or '') for key in
+                                                 ('domainNameDisplay', 'name', 'versionName', 'statusCode', 'recUuid')])
+            self.resource_identity(item, row.get('domainNameDisplay'), row)
         # Registry changes include standalone fonts/styles and association changes.
         for row in report.get('registryChanges', []):
-            QTreeWidgetItem(self.changes, [str(row.get(key) or '') for key in ('label', 'name', 'operation', 'recUuid')])
+            item = QTreeWidgetItem(self.changes, [str(row.get(key) or '') for key in ('label', 'name', 'operation', 'recUuid')])
+            self.resource_identity(item, row.get('label'), row)
         for chain in report.get('deepChains', []):
             package, document = chain['packageVersion'], chain['documentVersion']
             parent = QTreeWidgetItem(self.dependencies, self.dependency_values('Package', package))
             child = QTreeWidgetItem(parent, self.dependency_values('Document', document))
+            self.resource_identity(parent, 'Package', package)
+            self.resource_identity(child, 'Document', document)
             if chain.get('externalOwner'):
                 child.setToolTip(2, 'This dependency belongs to another configuration.')
             for row in document.get('layouts', []):
-                QTreeWidgetItem(child, self.dependency_values('Layout', row))
+                item = QTreeWidgetItem(child, self.dependency_values('Layout', row))
+                self.resource_identity(item, 'Layout', row)
         self.dependencies.expandAll()
         self.status.setText(f"{self.objects.topLevelItemCount()} attached objects · "
                             f"{self.changes.topLevelItemCount()} registry changes · "
                             f"{report.get('inflightCount', 0)} in-flight items")
         self.filter_objects()
+
+    @staticmethod
+    def resource_identity(item, kind, row):
+        item.setData(0, Qt.ItemDataRole.UserRole, {
+            'resource_type': canonical_resource_type(kind),
+            'resource_name': row.get('shortName') or row.get('name') or ''})
 
     @staticmethod
     def dependency_values(kind, row):

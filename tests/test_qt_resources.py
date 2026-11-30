@@ -78,6 +78,13 @@ class ResourceModelTests(unittest.TestCase):
             dialog.submit()
         download.assert_called_once_with('Content', 'Welcome')
 
+    def test_download_resource_uses_explicit_source_session(self):
+        self.window.comms.settings.payload['occs']['session_alias'] = 'np'
+        with patch.object(self.window, 'run_comms_operation') as run:
+            self.window.download_resource('Font', 'BodyFont', session_alias='pp')
+        run.assert_called_once_with('Download Font', ['get-font', 'BodyFont', '--output',
+            str(self.root / 'cache' / 'fonts'), '--session', 'pp'], channel='resources')
+
     def test_model_view_uses_cached_file_generate_regenerates_and_all_command(self):
         window = self.window
         cache = self.root / 'cache'

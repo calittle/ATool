@@ -581,6 +581,20 @@ Editing leaves the original input file unchanged
 until you use Save or explicitly save over it; save a copy before mapping another file or
 closing the app to keep your changes. These controls apply to the native Qt app.
 
+### Download a named resource to cache
+
+Right-click a Comms Package, Layout, Document, Content, Chart, Style, or Font
+name and choose **Download to Cache**. The action is available on resource rows,
+resource-name inputs, the package status label, package pickers, Config Objects,
+resolution results, and technical-design package/document references. When a
+design case names several documents, choose the document from its submenu.
+Fields, clauses, and iterator names are not Comms resources.
+
+Downloads use the Comms Cache Folder configured in User Settings and the
+selected resource's Comms session, including the environment used by Config
+Objects. Progress, errors, and cancellation use the existing resource-download
+operation window. Select one resource row at a time.
+
 ### Compare resource versions
 
 Open **Resources → Compare Versions…**, use **Compare Versions…** in Content

@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QTableWidget, QTabBar, QTextEdit, QTreeWidget, QWidget,
 )
 from shiboken6 import isValid
+from .resource_actions import canonical_resource_type
 
 ROLE = Qt.ItemDataRole.UserRole
 
@@ -50,6 +51,26 @@ def copy_action(menu, label, value, enabled=True):
     # Capture the full value before a menu's nested event loop can refresh a grid.
     text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, indent=2)
     return command(menu, label, lambda: QApplication.clipboard().setText(text), enabled)
+
+
+def download_to_cache_action(menu, workspace, resource_type, name, enabled=True, *, session_alias=None):
+    resource_type = canonical_resource_type(resource_type)
+    name = str(name or '').strip()
+    if not resource_type or not name:
+        return
+    if session_alias is None:
+        session_alias = workspace.comms.settings.get('session_alias') or None
+
+    def download():
+        if workspace.package_busy():
+            return
+        try:
+            options = {'session_alias': session_alias} if session_alias is not None else {}
+            workspace.download_resource(resource_type, name, **options)
+        except (ValueError, OSError) as error:
+            workspace.report_error('Download Resource', str(error))
+
+    return command(menu, 'Download to Cache', download, enabled and not workspace.package_busy())
 
 
 def select_target(tree, item):
@@ -245,6 +266,21 @@ class WorkspaceContextMenus(QObject):
         else:
             from .dialog_context_menus import populate_dialog_tree
             populate_dialog_tree(menu, tree, item)
+        profile = tree.parentWidget()
+        if item and type(profile).__name__ == 'ProfilePlanEditor':
+            if tree is profile.references:
+                self.download_resource_action(menu, 'Document', item.text(0), len(tree.selectedItems()) == 1)
+            elif tree is profile.tree:
+                names = list(dict.fromkeys(name.strip() for name in item.text(4).split(',') if name.strip()))
+                if len(names) > 1:
+                    downloads = menu.addMenu('Download to Cache')
+                    downloads._context_valid = menu._context_valid
+                    for name in names:
+                        entry = self.download_resource_action(downloads, 'Document', name, len(tree.selectedItems()) == 1)
+                        if entry:
+                            entry.setText(name)
+                elif names:
+                    self.download_resource_action(menu, 'Document', names[0], len(tree.selectedItems()) == 1)
         if item:
             if menu.actions():
                 menu.addSeparator()
@@ -308,7 +344,8 @@ class WorkspaceContextMenus(QObject):
         record = w.selected_record('documents') if item else None
         single = bool(record and len(tree.selectedItems()) == 1)
         if record:
-            self.download_resource_action(menu, 'Document', record['name'], single)
+            resource_name = record.get('association', {}).get('documentShortName') or record['name']
+            self.download_resource_action(menu, 'Document', resource_name, single)
             self.compare_resource_action(menu, 'Document', record['name'], single)
             proxy(menu, w.trigger_clause_action, enabled=single)
             proxy(menu, w.package_actions['Edit Package Condition'], enabled=single)
@@ -339,15 +376,7 @@ class WorkspaceContextMenus(QObject):
             self.panel_actions(menu, tree, panel)
 
     def download_resource_action(self, menu, resource_type, name, single):
-        w = self.workspace
-
-        def download():
-            try:
-                w.download_resource(resource_type, name)
-            except (ValueError, OSError) as error:
-                w.report_error('Download Resource', str(error))
-
-        command(menu, 'Download Resource', download, single and bool(name))
+        return download_to_cache_action(menu, self.workspace, resource_type, name, single)
 
     def compare_resource_action(self, menu, resource_type, name, single=True, version=''):
         command(menu, 'Compare Versions…', lambda: self.workspace.compare_versions(resource_type, name, version),
@@ -407,7 +436,7 @@ class WorkspaceContextMenus(QObject):
         single = bool(node and len(tree.selectedItems()) == 1)
         if node:
             if node['kind'] in ('Layout', 'Content'):
-                self.download_resource_action(menu, node['kind'], node['source'].get('$$Id', ''), single)
+                self.download_resource_action(menu, node['kind'], node['source'].get('$$Id') or node['source'].get('Name', ''), single)
                 self.compare_resource_action(menu, node['kind'], node['source'].get('$$Id', ''), single)
             for title in ('Add Content', 'Add Iteration', 'Add Field'):
                 action = toolbar_action(panel, title)
@@ -475,6 +504,7 @@ class WorkspaceContextMenus(QObject):
         panel.update_save_availability()
         if item:
             command(menu, 'Load Content', panel.load_selected, panel.load.isEnabled())
+            self.download_resource_action(menu, 'Content', item.text(0), len(tree.selectedItems()) == 1)
             self.compare_resource_action(menu, 'Content', item.text(0), len(tree.selectedItems()) == 1)
             copy_action(menu, 'Copy Short Name', item.text(0))
             copy_action(menu, 'Copy Type', item.text(1))
@@ -495,6 +525,7 @@ class WorkspaceContextMenus(QObject):
 
     def content_styles(self, menu, tree, item):
         if item:
+            self.download_resource_action(menu, 'Style', item.text(0), len(tree.selectedItems()) == 1)
             self.compare_resource_action(menu, 'Style', item.text(0), len(tree.selectedItems()) == 1)
             copy_action(menu, 'Copy Style Name', item.text(0))
             copy_action(menu, 'Copy CSS Classes', item.text(1))
@@ -546,6 +577,7 @@ class WorkspaceContextMenus(QObject):
             copy_action(menu, 'Copy Full Value' if isinstance(control, QLineEdit) else 'Copy All', text, bool(text))
             self.text_commands(menu, control)
             populate_text_commands(menu, control)
+            self.resource_control_commands(menu, control)
             return menu
         if isinstance(control, QTabBar):
             tab = control.tabAt(point) if point is not None else control.currentIndex()
@@ -565,6 +597,8 @@ class WorkspaceContextMenus(QObject):
             copy_action(menu, 'Copy Full Message', control.toolTip() or control.text())
             if control in (w.package_label, w.data_label):
                 copy_action(menu, 'Copy Name', control.text().partition(': ')[2])
+                if control is w.package_label and w.session:
+                    self.download_resource_action(menu, 'Package', w.session.name, True)
                 path = control.toolTip()
                 if path:
                     self.path_commands(menu, path)
@@ -593,11 +627,30 @@ class WorkspaceContextMenus(QObject):
         if isinstance(control, QComboBox):
             menu = QMenu(control)
             copy_action(menu, 'Copy Full Value', control.currentText(), bool(control.currentText()))
+            populate_text_commands(menu, control)
+            self.resource_control_commands(menu, control)
             return menu
         return None
 
+    def resource_control_commands(self, menu, control):
+        tagged = control.parentWidget() if isinstance(control.parentWidget(), QComboBox) else control
+        profile = tagged.parentWidget()
+        if type(profile).__name__ == 'ProfilePlanEditor' and tagged is profile.package:
+            self.download_resource_action(menu, 'Package', profile.package.currentText(), True)
+
     def text_commands(self, menu, control):
         w = self.workspace
+        if control is w.documents.name:
+            record = w.selected_record('documents')
+            if record:
+                name = record.get('association', {}).get('documentShortName') or record['name']
+                self.download_resource_action(menu, 'Document', name, True)
+        elif control is w.layouts.name:
+            _, node = w.layout_selection()
+            if node and node['kind'] in ('Layout', 'Content'):
+                self.download_resource_action(menu, node['kind'], node['source'].get('$$Id') or node['source'].get('Name'), True)
+        elif control in (w.content.short_name, w.content.name):
+            self.download_resource_action(menu, 'Content', w.content.short_name.text(), True)
         for panel in (w.documents, w.fields, w.layouts, w.clauses, w.data):
             if control is panel.search:
                 command(menu, 'Clear Search' if panel is w.data else 'Clear Filter', panel.search.clear)

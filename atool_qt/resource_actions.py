@@ -21,6 +21,17 @@ RESOURCE_TYPES = (
 )
 
 
+def canonical_resource_type(value):
+    """Recognize Comms type labels, without treating fields/configs as resources."""
+    text = ''.join(char for char in str(value) if char.isalnum()).casefold()
+    for kind, _, _, folder in RESOURCE_TYPES:
+        if text in {kind.casefold(), folder, 'communication' + kind.casefold(),
+                    kind.casefold() + 'version', 'communication' + kind.casefold() + 'version',
+                    'standalone' + kind.casefold()}:
+            return kind
+    return None
+
+
 def cache_has_files(path):
     try:
         return path.is_dir() and any(item.is_file() for item in path.rglob('*'))
@@ -139,7 +150,7 @@ class ResourceModelActions:
             raise ValueError('Set a Comms Cache Folder in User Settings before downloading resources.')
         return Path(value).expanduser()
 
-    def download_resource(self, resource_type, name=None):
+    def download_resource(self, resource_type, name=None, *, session_alias=None):
         spec = next((row for row in RESOURCE_TYPES if row[0] == resource_type), None)
         if spec is None:
             raise ValueError('Select a valid resource type.')
@@ -151,6 +162,8 @@ class ResourceModelActions:
             payload['occs']['resource_cache_mru'] = [{'type': resource_type, 'name': name, 'lastUsedAt': datetime.now().isoformat()}, *entries][:5]
             self.comms.settings.save(payload)
         args = [spec[1], name, '--output', str(cache)] if name is not None else [spec[2], '--output', str(cache)]
+        if session_alias:
+            args.extend(['--session', session_alias])
         return self.run_comms_operation('Download ' + resource_type, args, channel='resources')
 
     def download_all_resources(self):
