@@ -54,7 +54,14 @@ def selector_recommendations(expression: str, data: object = None, *, mapped: bo
     findings = []
     for match in re.finditer(r'\[\s*(\*|0\s*:)\s*\]', syntax):
         wildcard = match.group(1) == '*'
-        label = f'{expression[match.start():match.end()]} at character {match.start() + 1}'
+        receiver = _receiver(syntax, match.start())
+        end = len(syntax[:match.start()].rstrip())
+        authored_receiver = expression[end - len(receiver):end]
+        segments = ConditionEvaluator._path_to_segments(authored_receiver)
+        target = (str(segments[-1]) if len(segments) > 1 else authored_receiver) + expression[match.start():match.end()]
+        if len(target) > 160:
+            target = '…' + target[-159:]
+        label = f'{expression[match.start():match.end()]} on {target} (character {match.start() + 1})'
         if not mapped:
             if wildcard:
                 findings.append(f'{label}: Product recommends [0:] for arrays to avoid intermittent missing '

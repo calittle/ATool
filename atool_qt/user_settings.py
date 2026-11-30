@@ -318,6 +318,12 @@ class SettingsDialog(QDialog):
         self.controls[('occs', 'check_jsonpath_length')].setToolTip(
             'Check relative and recursive paths used with length() before saving, updating shared packages, or publishing. '
             'Off by default while the restriction is being clarified.')
+        advanced = self.add_tab('Advanced')
+        self.add_control(advanced, 'occs', 'check_jsonpath_selectors', 'Recommend [0:] versus [*] in JSONPaths', bool)
+        self.controls[('occs', 'check_jsonpath_selectors')].setToolTip(
+            'Turn off to disable array-slice versus wildcard recommendations in Activity, '
+            'Data Manager searches, and JSONPath audit reports. JSONPath syntax checks, '
+            'mapping support for both selectors, and the separate length() check stay active.')
         smoke = self.add_tab('Smoke Tests')
         for key,title,kind in (
                 ('suite_dir','Suite JSON Folder','directory'), ('output_dir','Output Folder','directory'),
@@ -563,6 +569,8 @@ class SettingsActions:
             self.content.apply_settings(self.comms.settings)
         if self.session is not None:
             self.refresh_favorites()
+        if hasattr(self, 'validation_messages'):
+            self.refresh_validation_messages()
         if hasattr(self, 'config_actions'):
             self.update_config_actions()
 

@@ -19,6 +19,7 @@ class WorkspaceStatus:
         if session is None:
             if hasattr(self, 'validation_indicator'):
                 self.validation_messages.clear()
+                self.validation_details.clear()
                 self.validation_indicator.hide()
             self.package_label.setText('Package: (none)')
             self.package_label.setToolTip('')

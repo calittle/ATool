@@ -63,6 +63,7 @@
     "user_name": "",
     "retain_lock_after_shared_update": false,
     "check_jsonpath_length": false,
+    "check_jsonpath_selectors": true,
     "use_static_xsd_conversion": false,
     "static_xsd_path": "",
     "package_mru": [],

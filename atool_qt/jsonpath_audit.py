@@ -7,6 +7,7 @@ from PySide6.QtWidgets import (QApplication, QDialog, QDialogButtonBox, QFileDia
 
 from atool_core.jsonpath_preflight import audit_length_paths
 from atool_core.jsonpath_recommendations import audit_selector_paths
+from .validation_context import validation_context
 
 
 class JSONPathAuditDialog(QDialog):
@@ -27,13 +28,16 @@ class JSONPathAuditDialog(QDialog):
                  "PD's restriction is still being clarified; findings are review candidates, not confirmed defects.",
                  'This manual audit runs independently of the automatic preflight setting.', '']
         lines.extend([f'Selector recommendations use: {workspace.session.data_name}',
+                      ('Selector recommendations: enabled.' if workspace.selector_checks_enabled() else
+                       'Selector recommendations: disabled in User Settings → Advanced.'),
                       ('Recommendations apply to this mapped sample only. Other files may differ.'
                        if workspace.session.mapped else 'No mapped data: target types cannot be verified.'),
                       'No expressions are automatically replaced. Existing [*] selectors remain valid.', ''])
         if not findings:
             lines.append('No matching JSONPath issues found.')
         for index, finding in enumerate(findings, 1):
-            lines.extend([f'{index}. {" / ".join(finding["owners"]) or "Unnamed owner"}',
+            label, _ = validation_context(workspace.session, finding['path'])
+            lines.extend([f'{index}. {label}',
                           f'Location: {finding["path"]}', f'Expression: {finding["expression"]}', ''])
             lines.extend(f'  {issue}' for issue in finding.get('issues', []))
             lines.append('')
@@ -91,9 +95,12 @@ class JSONPathAuditActions:
                 meta['ATool'].pop('clause_library', None)
         findings = audit_length_paths(payload)
         findings.extend(audit_length_paths(self.session.clauses, '$.clause_library'))
-        for finding in (audit_selector_paths(payload, self.session.data, mapped=self.session.mapped)
-                        + audit_selector_paths(self.session.clauses, self.session.data,
-                                               mapped=self.session.mapped, path='$.clause_library')):
+        selector_findings = []
+        if self.selector_checks_enabled():
+            selector_findings.extend(audit_selector_paths(payload, self.session.data, mapped=self.session.mapped))
+            selector_findings.extend(audit_selector_paths(self.session.clauses, self.session.data,
+                                                         mapped=self.session.mapped, path='$.clause_library'))
+        for finding in selector_findings:
             existing = next((item for item in findings if item['path'] == finding['path']), None)
             if existing:
                 existing['issues'].extend(finding['issues'])

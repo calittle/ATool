@@ -8,7 +8,7 @@ from unittest.mock import patch
 from PySide6.QtCore import QSettings
 from PySide6.QtWidgets import QApplication
 from atool_qt.session import PackageSession
-from atool_qt.user_settings import UserSettings
+from atool_qt.user_settings import SettingsDialog, UserSettings
 
 
 class JSONPathAuditTests(unittest.TestCase):
@@ -93,6 +93,7 @@ class JSONPathAuditTests(unittest.TestCase):
         report = window.jsonpath_audit_dialog.report.toPlainText()
         self.assertIn('arrays.json', report)
         self.assertIn('Prefer [0:]', report)
+        self.assertIn('Field Manager → Field "Count" → Field path', report)
         self.assertEqual(before, window.editor.snapshot())
         window.session.map_data({'rows': {'first': {'amount': 10}}}, 'objects.json')
         window.refresh_edit()
@@ -111,6 +112,61 @@ class JSONPathAuditTests(unittest.TestCase):
         self.assertIn('returns no matches', window.activity.toPlainText())
         self.assertEqual(0, window.data.tree.topLevelItemCount())
 
+    def test_advanced_selector_setting_persists_and_applies_immediately(self):
+        path = "$.concat($.rows[*].amount, '')"
+        self.open_template(path)
+        window = self.window
+        window.session.map_data({'rows': [{'amount': 10}]}, 'arrays.json')
+        window.refresh_edit()
+        self.assertFalse(window.validation_indicator.isHidden())
+        dialog = SettingsDialog(window)
+        self.assertIn('Advanced', [dialog.tabs.tabText(index) for index in range(dialog.tabs.count())])
+        check = dialog.controls[('occs', 'check_jsonpath_selectors')]
+        self.assertTrue(check.isChecked())
+        check.setChecked(False)
+        dialog.save()
+        self.assertFalse(window.selector_checks_enabled())
+        self.assertIs(False, UserSettings(self.root / 'user.json').get('check_jsonpath_selectors'))
+        self.assertTrue(window.validation_indicator.isHidden())
+        window.activity.clear()
+        with patch('atool_qt.window.selector_recommendations') as recommend:
+            window.fields.expression.setPlainText("$.concat($.other[*].amount, '')")
+            window.fields.expression.setPlainText(path)
+            window.data.mode.setCurrentText('JSONPath')
+            for query in ('$.rows[*].amount', '$.rows[0:].amount'):
+                window.data.search.setText(query)
+                window.data.run_search()
+                self.assertEqual(1, window.data.tree.topLevelItemCount())
+            recommend.assert_not_called()
+        self.assertNotIn('Prefer [0:]', window.activity.toPlainText())
+        self.assertTrue(window.validation_indicator.isHidden())
+        window.audit_jsonpaths()
+        report = window.jsonpath_audit_dialog.report.toPlainText()
+        self.assertIn('disabled in User Settings → Advanced', report)
+        self.assertNotIn('Prefer [0:]', report)
+        # Explicit audits still report the independent length() restriction.
+        self.assertIn('relative JSONPaths', report)
+        window.jsonpath_audit_dialog.close()
+        enabled = SettingsDialog(window)
+        enabled.controls[('occs', 'check_jsonpath_selectors')].setChecked(True)
+        enabled.save()
+        self.assertTrue(window.selector_checks_enabled())
+        self.assertIn('Prefer [0:]', window.activity.toPlainText())
+        self.assertFalse(window.validation_indicator.isHidden())
+
+    def test_disabling_selector_advice_keeps_syntax_validation_active(self):
+        self.open_template('$.amount')
+        window = self.window
+        window.comms.settings.payload['occs']['check_jsonpath_selectors'] = False
+        window.apply_user_settings()
+        window.fields.expression.setPlainText('$. amount')
+        window.apply_record('fields')
+        self.assertEqual('$.amount', window.session.fields[0]['path'])
+        self.assertIn('Whitespace', window.activity.toPlainText())
+        self.assertFalse(window.validation_indicator.isHidden())
+        window.fields.expression.setPlainText('$.amount')
+        window.refresh_edit()
+
     def test_validation_activity_indicator_deduplication_and_resolution(self):
         path = "$.concat($.rows[*].amount, '')"
         self.open_template(path)
@@ -123,15 +179,16 @@ class JSONPathAuditTests(unittest.TestCase):
         self.assertIn('color: #c52323', window.validation_indicator.styleSheet())
         for panel in (window.fields, window.documents, window.layouts, window.data):
             self.assertFalse(hasattr(panel, 'path_advice'))
-        before = window.activity.toPlainText().count('Validation · $.Fields[0].Path:')
+        before = window.activity.toPlainText().count('Validation · Field Manager → Field "Count" → Field path')
         window.refresh_edit()
         window.refresh_edit()
-        self.assertEqual(before, window.activity.toPlainText().count('Validation · $.Fields[0].Path:'))
+        self.assertEqual(before, window.activity.toPlainText().count('Validation · Field Manager → Field "Count" → Field path'))
         window.activity.clear()
         window.validation_indicator.click()
         self.app.processEvents()
         self.assertTrue(window.docks['activity'].isVisible())
-        self.assertIn('Validation · $.Fields[0].Path:', window.activity.toPlainText())
+        self.assertIn('Validation · Field Manager → Field "Count" → Field path', window.activity.toPlainText())
+        self.assertIn(f'Expression: {path}', window.activity.toPlainText())
         window.session.map_data({'rows': [{'amount': 10}]}, 'arrays.json')
         window.refresh_edit()
         window.fields.expression.setPlainText("$.concat($.rows[0:].amount, '')")
@@ -154,6 +211,41 @@ class JSONPathAuditTests(unittest.TestCase):
         window.set_session(PackageSession.from_payload({'Fields': [], 'Documents': []}))
         self.assertEqual({}, window.validation_messages)
         self.assertTrue(window.validation_indicator.isHidden())
+
+    def test_named_validation_context_updates_for_drafts_and_renames(self):
+        self.open_template("$.concat($.rows[*].amount, '')")
+        window = self.window
+        window.activity.clear()
+        draft = "$.concat($.other[*].amount, '')"
+        window.fields.expression.setPlainText(draft)
+        text = window.activity.toPlainText()
+        self.assertIn('Field "Count"', text)
+        self.assertIn(f'Expression: {draft}', text)
+        self.assertIn('on other[*]', text)
+        self.assertNotIn('$.Fields[0]', text)
+        window.apply_record('fields')
+        window.activity.clear()
+        window.editor.update_record(window.session.fields[0], {'Name': 'DC67'}, 'fields')
+        window.refresh_edit()
+        self.assertIn('Field "DC67"', window.activity.toPlainText())
+        self.assertIn(f'Expression: {draft}', window.activity.toPlainText())
+
+    def test_nested_findings_identify_named_owners_and_group_the_expression(self):
+        expression = '$.groups[*].values[*]'
+        session = PackageSession.from_payload({'Documents': [{'$$Id': 'Invoice',
+            'Layouts': [{'$$Id': 'Main', 'Contents': [{'$$Id': 'Charges', 'Iteration': {
+                'Name': 'ChargeRows', 'Path': '$.rows[0:]',
+                'Fields': [{'Name': 'DC67', 'Path': expression}]}}]}]}]})
+        session.map_data({'rows': [{'groups': [{'values': [1, 2]}]}]}, 'sample.json')
+        self.window.activity.clear()
+        self.window.set_session(session)
+        text = self.window.activity.toPlainText()
+        self.assertIn('Layout Manager → Document "Invoice" → Layout "Main" → Content "Charges"'
+                      ' → Iterator "ChargeRows" → Field "DC67" → Path', text)
+        self.assertEqual(1, text.count(f'Expression: {expression}'))
+        self.assertIn('on groups[*]', text)
+        self.assertIn('on values[*]', text)
+        self.assertNotIn('$.Documents[0].Layouts[0]', text)
 
     def test_rejected_edit_reports_validation_in_activity_without_a_popup(self):
         self.open_template('$.amount')

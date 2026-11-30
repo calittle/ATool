@@ -1194,8 +1194,12 @@ using either selector retain the existing `concat` or `length` requirement.
 
 The Activity panel records advisory selector warnings. A red exclamation mark
 beside the status icons indicates current validation issues; click it to open
-Activity. With a mapped
-data file, ATool inspects each selector's target: it recommends `[0:]` for arrays
+Activity. Messages identify the manager and named document, layout, content,
+iterator, or field, followed by the authored expression and the affected path
+segment (for example, `premList[*]`). Findings for the same expression are
+grouped together. Unnamed or duplicate items include their position under the
+named parent so they can still be located.
+With a mapped data file, ATool inspects each selector's target: it recommends `[0:]` for arrays
 to avoid the intermittent preview omissions reported by Product, recommends
 keeping `[*]` for objects, and flags mixed or unresolved targets for review.
 The guidance also covers paths in iterator row scope. Recommendations apply
@@ -1203,6 +1207,14 @@ only to the mapped sample; other input files may have different structures.
 Without mapped data, the warning explains the distinction without assuming a
 target type. ATool never automatically replaces selectors or blocks an edit
 because of this advice.
+
+To silence the `[0:]` versus `[*]` recommendations, open **User Settings →
+Advanced** and uncheck **Recommend [0:] versus [*] in JSONPaths**. This takes
+effect immediately for Activity, Data Manager searches, and JSONPath audit
+reports, and clears the indicator when no other issues remain. Existing Activity
+history is retained. JSONPath syntax checks and the separate `length()` checks
+are unaffected, and both selectors remain supported. Recommendations are on by
+default.
 
 Bare filtered paths and wildcard paths in conditions use Comms existence
 semantics: a defined empty result can pass. For example,

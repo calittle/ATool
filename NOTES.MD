@@ -4,6 +4,18 @@
 
 Changes since the published v2.7.0 artifacts (source snapshot `19fb321`).
 
+- Identify validation issues by manager and named document, layout, content,
+  iterator, field, or clause instead of presenting only JSON array indexes.
+  Group findings under their authored expression and identify the affected
+  selector segment, such as `premList[*]`. Distinguish unnamed and duplicate
+  items by their position under the named parent. Use the same context in
+  Activity and JSONPath audit reports, including unsaved expressions.
+- Add User Settings → Advanced → Recommend [0:] versus [*] in JSONPaths.
+  Uncheck it to immediately disable selector recommendations in Activity,
+  Data Manager searches, and audit reports, and clear their status warnings.
+  Preserve existing Activity history, JSONPath syntax checks, support for both
+  selectors, and the separate length() check. The preference is saved and is
+  enabled by default.
 - Support `[0:]` in JSONPath validation and local evaluation, including field
   mappings, iterator paths, conditions, and Data Manager searches, in both the
   current and legacy interfaces. Existing `[*]` paths remain valid, and field

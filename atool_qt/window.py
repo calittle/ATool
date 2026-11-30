@@ -144,6 +144,7 @@ class ManagerPanel(QWidget):
     def __init__(self, kind: str):
         super().__init__()
         self.kind = kind
+        self.selector_checks_enabled = lambda: True
         self.source_changed = lambda source: False
         self.session: PackageSession | None = None
         self.mapping_token = None
@@ -242,11 +243,12 @@ class ManagerPanel(QWidget):
         session = self.session
         messages = selector_recommendations(self.expression.toPlainText(),
                                            session.data if session else None,
-                                           mapped=bool(session and session.mapped))
+                                           mapped=bool(session and session.mapped)) if self.selector_checks_enabled() else []
         current = self.tree.currentItem()
         if current and isinstance(current.data(0, ROLE), int):
             collection, key = ('Fields', 'Path') if self.kind == 'fields' else ('Documents', 'Condition')
-            self.validation_changed.emit(f'$.{collection}[{current.data(0, ROLE)}].{key}', messages)
+            self.validation_changed.emit(f'$.{collection}[{current.data(0, ROLE)}].{key}',
+                                         dict(messages=messages, expression=self.expression.toPlainText()))
 
     def records(self) -> list[dict]:
         if self.session is None:
@@ -952,6 +954,7 @@ class DataPanel(DataEditing, QWidget):
 
     def __init__(self):
         super().__init__()
+        self.selector_checks_enabled = lambda: True
         self.values = {}
         self.payload = None
         self.mapped = False
@@ -1029,8 +1032,9 @@ class DataPanel(DataEditing, QWidget):
         evaluator = DataQueries(self.fields)
         mode = self.mode.currentText()
         messages = selector_recommendations(query, self.payload, mapped=True) if (
-            mode in {'JSONPath', 'Condition'} or (mode == 'Auto' and query.startswith('$'))) else []
-        self.validation_changed.emit('Data Manager search', messages)
+            self.selector_checks_enabled() and
+            (mode in {'JSONPath', 'Condition'} or (mode == 'Auto' and query.startswith('$')))) else []
+        self.validation_changed.emit('Data Manager search', dict(messages=messages, expression=query))
         self.tree.clear()
         self.values.clear()
         self.path.clear()
@@ -1047,7 +1051,8 @@ class DataPanel(DataEditing, QWidget):
         if mode == "JSONPath" or (mode == "Auto" and query.startswith("$")):
             valid, reason = evaluator._validate_field_path(query, require_concat=False)
             if not valid:
-                self.validation_changed.emit('Data Manager search', [f'Invalid JSONPath: {reason}'])
+                self.validation_changed.emit('Data Manager search',
+                                             dict(messages=[f'Invalid JSONPath: {reason}'], expression=query))
                 self.report_message("Invalid JSONPath: " + reason)
                 return
             results = evaluator._extract_values_and_paths_by_path(self.payload, query)
@@ -1164,6 +1169,7 @@ class WorkspaceWindow(ValidationActivity, FavoritesActions, AuthoringActions, QM
         self.activity = ActivityLog()
         self.data.message.connect(self.log)
         for panel in (self.documents, self.fields, self.data):
+            panel.selector_checks_enabled = self.selector_checks_enabled
             panel.validation_changed.connect(self.panel_validation_changed)
         self.add_panel("documents", "Document Manager", self.documents, Qt.DockWidgetArea.LeftDockWidgetArea)
         self.add_panel("fields", "Field Manager", self.fields, Qt.DockWidgetArea.RightDockWidgetArea)
@@ -1184,6 +1190,7 @@ class WorkspaceWindow(ValidationActivity, FavoritesActions, AuthoringActions, QM
         self.editable_label = QLabel("Mode: (none)")
         self.statusBar().addWidget(self.editable_label)
         self.validation_messages = {}
+        self.validation_details = {}
         self.validation_session = None
         self.validation_indicator = QPushButton('!')
         self.validation_indicator.setFlat(True)
