@@ -8,6 +8,7 @@ from PySide6.QtCore import QObject, QSettings, QTimer, Qt, Signal
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog, QLabel, QMessageBox
 from atool_qt.package_publish import PublishReviewDialog
+from atool_qt.shared_actions import CopyPackageDialog, CopiedPackageDialog
 from atool_qt.occs import CommandResult
 from atool_qt.shared_packages import encode, json_object
 from atool_qt.user_settings import UserSettings
@@ -55,6 +56,10 @@ class PublishTests(unittest.TestCase):
         review = patch.object(PublishReviewDialog, 'exec', return_value=QDialog.DialogCode.Accepted)
         self.review = review.start()
         self.addCleanup(review.stop)
+        for dialog in (CopyPackageDialog, CopiedPackageDialog):
+            confirmation = patch.object(dialog, 'exec', return_value=QDialog.DialogCode.Accepted)
+            confirmation.start()
+            self.addCleanup(confirmation.stop)
         self.addCleanup(self.close)
 
     def close(self):

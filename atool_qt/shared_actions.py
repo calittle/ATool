@@ -15,6 +15,88 @@ from .session import PackageSession, read_json
 from .shared_packages import SharedPackages, bundle_paths, manifest, names
 
 
+def _copy_detail(form, title, value):
+    label = QLabel(str(value))
+    label.setTextFormat(Qt.TextFormat.PlainText)
+    label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+    label.setWordWrap(True)
+    label.setMinimumWidth(0)
+    form.addRow(title, label)
+
+
+class CopyPackageDialog(QDialog):
+    def __init__(self, workspace, source, target):
+        super().__init__(workspace)
+        self.setWindowTitle('Copy Package to Shared Storage')
+        self.setWindowModality(Qt.WindowModality.WindowModal)
+        self.resize(680, 350)
+        layout = QVBoxLayout(self)
+        heading = QLabel('Review package copy')
+        heading.setStyleSheet('font-weight: bold;')
+        layout.addWidget(heading)
+        form = QFormLayout()
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
+        for title, value in zip(('Source package', 'Source version', 'Target package', 'Target version'), (*source, *target)):
+            _copy_detail(form, title, value)
+        layout.addLayout(form)
+        warning = QLabel('This replaces the target assembly template (AT JSON) and all document associations, '
+                         'including document order and Always Trigger settings.')
+        warning.setWordWrap(True)
+        warning.setStyleSheet('font-weight: bold;')
+        layout.addWidget(warning)
+        note = QLabel('The target package and version identity are retained.\n'
+                      'The copy updates shared storage. You can publish the target to Comms afterward.')
+        note.setWordWrap(True)
+        layout.addWidget(note)
+        layout.addStretch()
+        row = QHBoxLayout()
+        row.addStretch()
+        self.cancel_button = QPushButton('Cancel')
+        self.cancel_button.setDefault(True)
+        self.copy_button = QPushButton('Copy to Shared Storage')
+        self.copy_button.setAutoDefault(False)
+        self.cancel_button.clicked.connect(self.reject)
+        self.copy_button.clicked.connect(self.accept)
+        row.addWidget(self.cancel_button)
+        row.addWidget(self.copy_button)
+        layout.addLayout(row)
+
+
+class CopiedPackageDialog(QDialog):
+    def __init__(self, workspace, target):
+        super().__init__(workspace)
+        self.setWindowTitle('Package Copied')
+        self.setWindowModality(Qt.WindowModality.WindowModal)
+        self.resize(680, 260)
+        layout = QVBoxLayout(self)
+        heading = QLabel('Package copied to shared storage')
+        heading.setStyleSheet('font-weight: bold;')
+        layout.addWidget(heading)
+        form = QFormLayout()
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
+        _copy_detail(form, 'Target package', target[0])
+        _copy_detail(form, 'Target version', target[1])
+        layout.addLayout(form)
+        note = QLabel('Publish this target to Comms now?\n'
+                      'You will select a configuration and review the dry run before publishing.')
+        note.setWordWrap(True)
+        layout.addWidget(note)
+        layout.addStretch()
+        row = QHBoxLayout()
+        row.addStretch()
+        self.done_button = QPushButton('Done')
+        self.done_button.setDefault(True)
+        self.publish_button = QPushButton('Publish to Comms…')
+        self.publish_button.setAutoDefault(False)
+        self.done_button.clicked.connect(self.reject)
+        self.publish_button.clicked.connect(self.accept)
+        row.addWidget(self.done_button)
+        row.addWidget(self.publish_button)
+        layout.addLayout(row)
+
+
 class SharedPicker(QDialog):
     def __init__(self, workspace, unlock=False, copy_to=False, *, publish_options=None, on_copied=None):
         super().__init__(workspace)
@@ -363,11 +445,16 @@ class SharedPackageActions:
             fresh=store.entry(entry['package_dir'])
             if not fresh or fresh.get('unavailable_reason') or fresh.get('lock') is not None:
                 raise ValueError('The target package version is unavailable or locked. Refresh and choose an unlocked version.')
-            source=' '.join(names(self.session.bundle['manifest']))
-            target=fresh['package_name']+' '+fresh['version_name']
-            if QMessageBox.question(self, 'Copy Package',
-                    f'Copy {source} to {target}?\n\nThis replaces the target AT JSON and all document associations, including order and Always Trigger settings. The target package and version identity are retained.\n\nThe copy updates shared storage. You can publish the target to Comms after copying.',
-                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)!=QMessageBox.StandardButton.Yes:
+            source_names=names(self.session.bundle['manifest'])
+            target_names=(fresh['package_name'],fresh['version_name'])
+            source=' '.join(source_names)
+            target=' '.join(target_names)
+            self.copy_confirmation_dialog=CopyPackageDialog(self,source_names,target_names)
+            try:
+                confirmed=self.copy_confirmation_dialog.exec()==QDialog.DialogCode.Accepted
+            finally:
+                self.copy_confirmation_dialog.deleteLater()
+            if not confirmed:
                 return False
             if not self.require_shared_sync('copy to this shared package'):
                 return False
@@ -376,10 +463,12 @@ class SharedPackageActions:
             self.statusBar().showMessage('Copied '+source+' to '+target+' in shared storage.', 10000)
             if on_copied:
                 on_copied(fresh)
-            if QMessageBox.question(self, 'Publish Copied Package',
-                    f'{target} was copied successfully.\n\nPublish this target to Comms now? You will select a configuration and review the dry run before publishing.',
-                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                    QMessageBox.StandardButton.No)==QMessageBox.StandardButton.Yes:
+            self.copied_package_dialog=CopiedPackageDialog(self,target_names)
+            try:
+                publish=self.copied_package_dialog.exec()==QDialog.DialogCode.Accepted
+            finally:
+                self.copied_package_dialog.deleteLater()
+            if publish:
                 self.publish_package(target_entry=fresh,**(publish_options or {}))
             return True
         except (OSError, ValueError) as error:
