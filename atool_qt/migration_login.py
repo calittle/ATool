@@ -44,7 +44,7 @@ def selected_password_login(comms, alias):
 class MigrationLoginActions:
     """Shared password login form for migrations and XML conversion."""
     def render_migration_login(self):
-        self.note('Password pathway for this environment')
+        self.note('Use a password login for migration or Oracle-hosted XML conversion.')
         key=migration_login_key(self.migration_source)
         cache=self.workspace.comms.migration_logins
         try:
@@ -68,7 +68,9 @@ class MigrationLoginActions:
         self.migration_password.setPlaceholderText('Saved password available' if saved else 'Password for the separate account')
         self.remember_migration_login=QCheckBox('Remember password login')
         self.remember_migration_login.setChecked(state['remember'])
-        self.remember_migration_login.setToolTip('Save this login separately using the OCCS CLI encrypted credential mechanism. Normal SSO sessions are unchanged.')
+        self.remember_migration_login.setToolTip('Save encrypted credentials after successful password authentication. '
+                                               'When unchecked, credentials remain available until ATool closes. '
+                                               'Your normal SSO sessions are unchanged.')
         form.addRow('Username',self.migration_username)
         form.addRow('Password',self.migration_password)
         form.addRow('',self.remember_migration_login)
@@ -91,8 +93,6 @@ class MigrationLoginActions:
         self.migration_username.textChanged.connect(changed)
         self.migration_password.textChanged.connect(changed)
         self.remember_migration_login.toggled.connect(changed)
-        self.note('This login supplies tokens for migration and Oracle-hosted XML conversion in this environment. Normal ATool work keeps using your usual sessions. '
-                  'Remembered credentials are saved after successful password authentication. Without Remember, they remain available until ATool closes.')
 
     def migration_login_input(self):
         if not self.separate_migration_login.isChecked():
@@ -108,7 +108,7 @@ class MigrationLoginActions:
     def test_migration_login(self):
         credentials=self.migration_login_input()
         if credentials is None:
-            raise ValueError('Enter the username and password for the Password pathway first.')
+            raise ValueError('Enter the username and password first.')
         def tested(value):
             if value.get('ok') is not True:
                 raise ValueError('The password login was not confirmed.')
@@ -182,7 +182,7 @@ class MigrationLoginDialog(MigrationLoginActions, QDialog):
     def submit(self):
         credentials=self.migration_login_input()
         if credentials is None and self.source_uses_sso:
-            raise ValueError('Enter the username and password for the Password pathway. Your normal session uses SSO.')
+            raise ValueError('Enter a username and password. Your normal session uses SSO.')
         self.credentials=credentials
         self.accept()
 

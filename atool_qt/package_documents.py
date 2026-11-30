@@ -200,7 +200,7 @@ class PackageConditionDialog(QDialog):
         self.setModal(True)
         self.resize(720, 360)
         layout = QVBoxLayout(self)
-        layout.addWidget(QLabel('Condition for ' + self.name))
+        layout.addWidget(QLabel('Condition'))
         self.condition = QPlainTextEdit(self.original)
         layout.addWidget(self.condition, 1)
         row = QHBoxLayout()

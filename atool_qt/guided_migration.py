@@ -573,9 +573,9 @@ class GuidedMigrationDialog(MigrationLoginActions, QDialog):
             self.button('Refresh Migration Sessions',self.refresh_migration_sessions)
             self.button('Check Batch and Migrate…',self.migrate)
             self.button('I Verified Migration in Target…',self.external_completion)
-        self.note('If the Configs are already migrated, verify successful completion in the target environment and choose I Verified Migration in Target. '
-                  'This records your confirmation and continues to comparison testing without submitting another migration. '
-                  'CLI migration needs a password-authenticated source login. You can use a separate migration login while keeping normal source and target sessions on SSO.')
+        note=self.note('Already migrated? Verify successful completion in the target, then choose I Verified Migration in Target.')
+        note.setToolTip('Records your confirmation and continues to comparison testing without submitting another migration. '
+                        'Migration requires a password-authenticated source login; normal source and target sessions can keep using SSO.')
 
     @property
     def migration_source(self):
@@ -596,7 +596,7 @@ class GuidedMigrationDialog(MigrationLoginActions, QDialog):
         data=self.record.data
         separate=self.migration_login_input() is not None
         if not separate and '--sso' in login_args(data['source']):
-            raise ValueError('The migration source uses SSO. Configure the Password pathway by entering a username and password.')
+            raise ValueError('The migration source uses SSO. Enter a username and password for migration.')
         aliases=list(dict.fromkeys((data['target'],) if separate else (data['target'],data['source'])))
         def refresh(remaining):
             if remaining:
@@ -620,7 +620,7 @@ class GuidedMigrationDialog(MigrationLoginActions, QDialog):
         data=self.record.data
         credentials=self.migration_login_input()
         if credentials is None and '--sso' in login_args(data['source']):
-            raise ValueError('The migration source uses SSO. Configure the Password pathway by entering a username and password.')
+            raise ValueError('The migration source uses SSO. Enter a username and password for migration.')
         args=['migrate','--source-session',data['source'],'--target-session',data['target'],
               '--config-id',data['configs'][0]['id'],'--timeout',str(self.workspace.comms.settings.timeout_ms)]
         if credentials is not None:
@@ -657,9 +657,12 @@ class GuidedMigrationDialog(MigrationLoginActions, QDialog):
         self.refresh_migration_sessions(check_batch)
 
     def render_awaiting_completion(self):
-        self.note('Movement was initiated. The CLI does not wait for completion. Verify that the selected Configs finished migrating successfully in Comms before continuing.')
+        self.note('Migration started. Verify that all selected Configs finished migrating successfully in Comms before continuing.')
         if self.record.data.get('movement'):
-            self.note('Movement batch: '+json.dumps(self.record.data['movement']['eligible'],ensure_ascii=False))
+            batch=self.record.data['movement']['eligible']
+            self.note('Migration batch:\n'+'\n'.join(
+                f"• {config_label(config) or config.get('id') or '(unnamed Config)'}"
+                + (f" [{config['id']}]" if config_label(config) and config.get('id') else '') for config in batch))
         self.button('Confirm Migration Completed…',self.external_completion)
 
     def confirmation_note(self,prompt,*,configs=None):

@@ -7,7 +7,7 @@ from pathlib import Path
 from PySide6.QtCore import QThread, QUrl, Signal, QSettings
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout,
-                              QHBoxLayout, QLabel, QLineEdit, QMessageBox,
+                              QHBoxLayout, QLineEdit, QMessageBox,
                               QPlainTextEdit, QPushButton, QVBoxLayout, QTabWidget, QWidget)
 from .td_profile_editor import ProfilePlanEditor
 from .storage import write_files
@@ -92,6 +92,7 @@ class TechnicalDesignDialog(QDialog):
         self.editor = ProfilePlanEditor()
         self.tabs.addTab(self.editor, 'Documentation plan')
         run_page = QWidget()
+        run_page.setToolTip('These choices are remembered on this computer for each profile.')
         run_layout = QVBoxLayout(run_page)
         self.tabs.addTab(run_page, 'Files and generation')
         layout.addWidget(self.tabs)
@@ -100,6 +101,7 @@ class TechnicalDesignDialog(QDialog):
         self.samples = self.path_row(form, 'Sample root folder', 'cache')
         self.cache = self.path_row(form, 'Comms cache override', 'cache')
         self.cache.setPlaceholderText(str(self.settings.get('comms_cache_dir') or 'Use Comms Cache Folder from User Settings'))
+        self.cache.setToolTip('Leave blank to use Comms Cache Folder from User Settings. The Comms connection also comes from User Settings.')
         self.output = self.path_row(form, 'Output Markdown', 'output')
         self.evidence = QComboBox()
         self.evidence.addItem('Generate fresh metadata from Comms', 'metadata')
@@ -115,13 +117,12 @@ class TechnicalDesignDialog(QDialog):
         formats = QHBoxLayout()
         self.formats = {}
         for name in ('md', 'docx', 'pdf'):
-            checkbox = QCheckBox(name.upper())
+            checkbox = QCheckBox('PDF (requires LibreOffice)' if name == 'pdf' else name.upper())
             checkbox.setChecked(name == 'md')
             checkbox.setEnabled(name != 'md')
             self.formats[name] = checkbox
             formats.addWidget(checkbox)
         form.addRow('Output formats', formats)
-        run_layout.addWidget(QLabel('These choices are remembered on this computer for each profile.\nPDF requires LibreOffice. The Comms connection comes from User Settings.'))
         run_layout.addStretch()
         self.log = QPlainTextEdit()
         self.log.setReadOnly(True)

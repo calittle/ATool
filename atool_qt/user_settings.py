@@ -249,6 +249,10 @@ class SettingsDialog(QDialog):
         language = self.add_tab('Language')
         self.package_language_table = QTableWidget(0, 2)
         self.package_language_table.setHorizontalHeaderLabels(['Package Name', 'Language Mapping (JSONPath)'])
+        for column, help_text in enumerate((
+                'Package short name shown in Preview.',
+                'Absolute JSONPath of the language field, for example $.billPrint.billDetails.cmElements.billLanguagePreference.')):
+            self.package_language_table.horizontalHeaderItem(column).setToolTip(help_text)
         self.package_language_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         self.package_language_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.package_language_table.setMinimumHeight(140)
@@ -267,6 +271,11 @@ class SettingsDialog(QDialog):
         language.addRow(package_buttons)
         self.language_table = QTableWidget(0, 3)
         self.language_table.setHorizontalHeaderLabels(['Label', 'Data', 'Short Name'])
+        for column, help_text in enumerate((
+                'Language label shown in Preview.',
+                'Value written to the package’s mapped language field.',
+                'Used in output filenames. Must be unique and contain only letters, numbers, underscores, or hyphens.')):
+            self.language_table.horizontalHeaderItem(column).setToolTip(help_text)
         self.language_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         self.language_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.language_table.setMinimumHeight(200)
@@ -283,12 +292,7 @@ class SettingsDialog(QDialog):
         language_buttons.addWidget(self.remove_language_button)
         language_buttons.addStretch()
         language.addRow(language_buttons)
-        language_hint = QLabel('Package Name must match the package short name shown in Preview. '
-                               'Language Mapping is the absolute JSONPath of its language field '
-                               '(for example $.billPrint.billDetails.cmElements.billLanguagePreference). '
-                               'Label appears in Preview; Data is written to the package’s mapped field; '
-                               'Short Name appears in output filenames. Use a unique Short Name with '
-                               'letters, numbers, underscores, or hyphens.')
+        language_hint = QLabel('Hover over a column heading for guidance and examples.')
         language_hint.setWordWrap(True)
         language.addRow(language_hint)
         logging_form = self.add_tab('Activity & Logs')
@@ -296,9 +300,9 @@ class SettingsDialog(QDialog):
         self.add_control(logging_form, 'diagnostics', 'log_directory', 'Log Folder', 'directory')
         self.add_control(logging_form, 'diagnostics', 'log_file_max_mib', 'Maximum Log File Size (MiB)', int)
         self.add_control(logging_form, 'diagnostics', 'log_backup_count', 'Rotated Log Files', int)
-        hint = QLabel('Oldest Activity entries are discarded. Log files retain sanitized details; '
-                      'Debug Logging includes full request/response diagnostics. '
-                      'Rotated files are retained in addition to the current atool.log.')
+        self.controls[('diagnostics', 'activity_backlog_kib')].setToolTip('Oldest Activity entries are discarded when this limit is reached.')
+        self.controls[('diagnostics', 'log_backup_count')].setToolTip('Rotated files are retained in addition to the current atool.log.')
+        hint = QLabel('Log files retain sanitized details. Debug Logging includes full request/response diagnostics.')
         hint.setWordWrap(True)
         logging_form.addRow(hint)
         comms = self.add_tab('Comms')
@@ -363,10 +367,13 @@ class SettingsDialog(QDialog):
         preview = self.add_tab('Preview Programs')
         for render_type in DEFAULTS['occs']['preview_open_programs']:
             self.add_control(preview, 'preview_open_programs', render_type, render_type, 'file')
-        self.status = QLabel(f'Settings file: {self.store.path}')
+        self.status = QLabel()
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
+        settings_file_button = buttons.addButton('Settings File…', QDialogButtonBox.ButtonRole.HelpRole)
+        settings_file_button.setToolTip(str(self.store.path))
+        settings_file_button.clicked.connect(lambda: QMessageBox.information(self, 'Settings File', str(self.store.path)))
         buttons.accepted.connect(self.save)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)

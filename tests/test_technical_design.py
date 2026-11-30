@@ -6,7 +6,8 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from PySide6.QtWidgets import QApplication, QWidget
-from PySide6.QtCore import QSettings, QEventLoop, QTimer
+from PySide6.QtCore import QSettings, QEventLoop, QTimer, QThread, QCoreApplication, QEvent
+import shiboken6
 from atool_qt.occs import CommsSettings
 from atool_qt.technical_design import GenerationJob, TechnicalDesignDialog, prepare_profile
 from tools.td_generator import td_generator as td
@@ -17,6 +18,22 @@ class TechnicalDesignTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
+
+    def track_qt_object(self, obj):
+        self.addCleanup(self.dispose_qt_object, obj)
+        return obj
+
+    def dispose_qt_object(self, obj):
+        if not shiboken6.isValid(obj):
+            return
+        threads = ([obj] if isinstance(obj, QThread) else []) + obj.findChildren(QThread)
+        for thread in threads:
+            self.assertTrue(thread.wait(5000), 'Test worker did not finish before cleanup')
+        # close() only hides widgets. Destroy them while QApplication is still alive,
+        # including children retained by signal callbacks and Python reference cycles.
+        shiboken6.delete(obj)
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        self.assertFalse(shiboken6.isValid(obj))
 
     def test_profile_paths_and_settings_do_not_modify_source(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -41,7 +58,7 @@ class TechnicalDesignTests(unittest.TestCase):
             self.assertIn('/bundle/runtime/node/node', td.node_executable())
 
     def test_worker_reports_errors(self):
-        job = GenerationJob({}, None)
+        job = self.track_qt_object(GenerationJob({}, None))
         results = []
         job.outcome.connect(results.append)
         with patch.object(td, 'generate', side_effect=ValueError('missing baseline')):
@@ -59,10 +76,10 @@ class TechnicalDesignTests(unittest.TestCase):
     def test_dialog_defaults(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        parent = QWidget()
+        parent = self.track_qt_object(QWidget())
         parent.settings = QSettings(str(Path(temp.name) / 'qt.ini'), QSettings.Format.IniFormat)
         parent.comms = SimpleNamespace(settings=CommsSettings(Path(temp.name) / 'settings.json'))
-        dialog = TechnicalDesignDialog(parent)
+        dialog = self.track_qt_object(TechnicalDesignDialog(parent))
         self.assertTrue(dialog.formats['md'].isChecked())
         self.assertFalse(dialog.formats['pdf'].isChecked())
         self.assertEqual(dialog.evidence.currentData(), 'metadata')
@@ -71,7 +88,7 @@ class TechnicalDesignTests(unittest.TestCase):
         parent.close()
 
     def test_editor_roundtrip_and_reordering(self):
-        editor = ProfilePlanEditor()
+        editor = self.track_qt_object(ProfilePlanEditor())
         plan = {'family': 'Bills', 'scenarios': '/old/samples', 'occs': {'cli': 'old'},
                 'comms': {'package': 'Bills', 'effective_date': '2026-11-19', 'resource_cache': '/old/cache'},
                 'custom': 'preserved', 'baselines': [
@@ -100,10 +117,10 @@ class TechnicalDesignTests(unittest.TestCase):
             profile_path.write_text(json.dumps({'family': 'Bills', 'scenarios': 'samples',
                 'comms': {'package': 'Bills', 'effective_date': '2026-11-19', 'resource_cache': 'cache'},
                 'baselines': [{'document': 'CO1', 'scenario': 'Regular', 'input': 'one.xml'}]}))
-            parent = QWidget()
+            parent = self.track_qt_object(QWidget())
             parent.settings = QSettings(str(root / 'qt.ini'), QSettings.Format.IniFormat)
             parent.comms = SimpleNamespace(settings=CommsSettings(root / 'settings.json'))
-            dialog = TechnicalDesignDialog(parent)
+            dialog = self.track_qt_object(TechnicalDesignDialog(parent))
             dialog.load_profile(profile_path)
             self.assertEqual(dialog.samples.text(), str(root / 'samples'))
             dialog.output.setText(str(root / 'report.md'))
@@ -113,7 +130,7 @@ class TechnicalDesignTests(unittest.TestCase):
             self.assertNotIn('scenarios', saved)
             self.assertNotIn('resource_cache', saved['comms'])
             dialog.close()
-            reopened = TechnicalDesignDialog(parent)
+            reopened = self.track_qt_object(TechnicalDesignDialog(parent))
             self.assertEqual(reopened.profile.text(), str(profile_path.resolve()))
             self.assertEqual(reopened.samples.text(), str(root / 'samples'))
             self.assertEqual(reopened.output.text(), str(root / 'report.md'))
@@ -128,11 +145,11 @@ class TechnicalDesignTests(unittest.TestCase):
                 profile = root / 'missing-or-invalid.json'
                 if contents is not None:
                     profile.write_text(contents)
-                parent = QWidget()
+                parent = self.track_qt_object(QWidget())
                 parent.settings = QSettings(str(root / 'qt.ini'), QSettings.Format.IniFormat)
                 parent.settings.setValue('technicalDesignLastProfile', str(profile))
                 parent.comms = SimpleNamespace(settings=CommsSettings(root / 'settings.json'))
-                dialog = TechnicalDesignDialog(parent)
+                dialog = self.track_qt_object(TechnicalDesignDialog(parent))
                 self.assertEqual(dialog.profile.text(), '')
                 self.assertIn('Could not reopen the last profile', dialog.log.toPlainText())
                 self.assertEqual(dialog.editor.tree.topLevelItemCount(), 0)
@@ -140,7 +157,7 @@ class TechnicalDesignTests(unittest.TestCase):
                 parent.close()
 
     def test_editor_shared_mapping_reference_roundtrip(self):
-        editor = ProfilePlanEditor()
+        editor = self.track_qt_object(ProfilePlanEditor())
         editor.load({'family': 'RT', 'comms': {'package': 'Bills'}, 'baselines': [
             {'case': 'CO1', 'documents': ['RT_BILL', 'Backpage'], 'scenario': 'Regular', 'input': 'one.xml'},
             {'case': 'CO3', 'documents': ['RT_BILL', 'Backpage'], 'scenario': 'Regular', 'input': 'staff.xml'}],
@@ -154,7 +171,7 @@ class TechnicalDesignTests(unittest.TestCase):
         editor.close()
 
     def test_document_only_editor_disables_reference_and_roundtrips(self):
-        editor = ProfilePlanEditor()
+        editor = self.track_qt_object(ProfilePlanEditor())
         editor.load({'family': 'RT', 'comms': {'package': 'Bills'}, 'baselines': [
             {'case': 'CO1', 'documents': ['Backpage'], 'scenario': 'Regular', 'input': 'one.xml'},
             {'case': 'CO3', 'documents': ['Backpage'], 'scenario': 'Regular', 'input': 'staff.xml'}],
@@ -210,10 +227,10 @@ class TechnicalDesignTests(unittest.TestCase):
                 (root / 'samples' / 'Regular').mkdir(parents=True)
                 (root / 'samples' / 'Regular' / 'bill.json').write_text('{}')
                 (root / 'cache').mkdir()
-                parent = QWidget()
+                parent = self.track_qt_object(QWidget())
                 parent.settings = QSettings(str(root / 'qt.ini'), QSettings.Format.IniFormat)
                 parent.comms = SimpleNamespace(settings=CommsSettings(root / 'settings.json'))
-                dialog = TechnicalDesignDialog(parent)
+                dialog = self.track_qt_object(TechnicalDesignDialog(parent))
                 dialog.editor.load({'family': 'Test', 'comms': {'package': 'Bills'},
                     'baselines': [{'document': 'CO1', 'scenario': 'Regular', 'input': 'bill.json'}]})
                 dialog.saved_plan = dialog.editor.plan()
@@ -227,8 +244,8 @@ class TechnicalDesignTests(unittest.TestCase):
                     options['output_path'].write_text('# Test')
                 with patch.object(td, 'generate', side_effect=generate), patch('atool_qt.technical_design.QMessageBox.warning') as warning:
                     dialog.start.click()
-                    loop = QEventLoop()
-                    timer = QTimer()
+                    loop = self.track_qt_object(QEventLoop())
+                    timer = self.track_qt_object(QTimer())
                     timer.setSingleShot(True)
                     timer.timeout.connect(loop.quit)
                     dialog.job.finished.connect(loop.quit)

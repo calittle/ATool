@@ -81,7 +81,10 @@ class CommsLoginDialog(QDialog):
         self.method = QComboBox()
         self.method.addItem('Password', 'password')
         self.method.addItem('Browser SSO', 'sso')
-        form.addRow('Credential pathway', self.method)
+        self.method.setToolTip('Both sign-in methods can be remembered for the same environment. '
+                               'When both are available, SSO handles normal operations and password login '
+                               'handles XML conversion and migration source tokens.')
+        form.addRow('Sign-in method', self.method)
         self.fields = {}
         for key, title, hint in [('customer', 'Customer', 'Customer short name'),
                                  ('region', 'Region / environment', 'For example: sin-fscloud'),
@@ -94,6 +97,8 @@ class CommsLoginDialog(QDialog):
         self.password=QLineEdit()
         self.password.setEchoMode(QLineEdit.EchoMode.Password)
         self.remember_password=QCheckBox('Remember password login')
+        self.remember_password.setToolTip('Save encrypted credentials after successful password authentication. '
+                                          'When unchecked, credentials remain available until ATool closes.')
         self.remember_password.setChecked(True)
         self.password_form=QFormLayout()
         self.password_form.addRow('Username',self.username)
@@ -101,11 +106,7 @@ class CommsLoginDialog(QDialog):
         self.password_form.addRow(self.remember_password)
         form.addRow(self.password_form)
         layout.addLayout(form)
-        routing_info=QLabel('Both pathways can be remembered for the same environment.')
-        routing_info.setWordWrap(True)
-        layout.addWidget(routing_info)
-        self.status = QLabel('Requires OCCS CLI 1.4.0 or later and Chrome, Edge or Chromium. '
-                             'Browser and sign-in timeout options are in User Settings → Comms.')
+        self.status = QLabel()
         self.status.setWordWrap(True)
         self.status.setTextFormat(Qt.TextFormat.PlainText)
         self.status.setMinimumWidth(0)
@@ -169,14 +170,14 @@ class CommsLoginDialog(QDialog):
         for row in range(self.password_form.rowCount()):
             self.password_form.setRowVisible(row,password_mode)
         if self.method.currentData() == 'sso':
-            self.status.setText('Requires OCCS CLI 1.4.0 or later and Chrome, Edge or Chromium. '
-                                'Browser and sign-in timeout options are in User Settings → Comms.')
-            self.help_text.setText('Complete browser and phone/passkey approval. SSO is used for normal operations; '
-                                   'the separate Password pathway is preserved for XML conversion and migration source tokens.')
+            self.status.setText('Requires Chrome, Edge or Chromium.')
+            self.status.setToolTip('Requires OCCS CLI 1.4.0 or later. Browser and sign-in timeout '
+                                   'options are in User Settings → Comms.')
+            self.help_text.setText('Complete sign-in in your browser, including phone or passkey approval.')
         else:
-            self.status.setText('Enter a username and password, or reuse a remembered password login.')
-            self.help_text.setText('The password pathway is used for all operations when SSO is not configured. When both pathways '
-                                   'are available, SSO handles normal operations and Password handles XML conversion and migration source tokens.')
+            self.status.clear()
+            self.status.setToolTip('')
+            self.help_text.setText('Enter your username and password, or reuse a remembered password login.')
 
     def set_running(self, running):
         self.alias.setEnabled(not running)
@@ -224,12 +225,12 @@ class CommsLoginDialog(QDialog):
                 private_input={'username':username,'password':password,'remember':self.remember_password.isChecked()}
                 args=['migration-login','signin',*args[1:]]
             elif self.targets.get(alias,{}).get('authType')!='password':
-                self.status.setText('Enter a username and password for the Password pathway.')
+                self.status.setText('Enter a username and password for password sign-in.')
                 return
         self.set_running(True)
         self.status.setText('Complete sign-in in the browser, including phone/passkey approval. '
                             'You can cancel here or close the sign-in browser.' if self.login_method == 'sso'
-                            else 'Signing in using the Password pathway…')
+                            else 'Signing in with your password…')
         if self.login_method=='sso' and self.targets.get(alias,{}).get('authType')=='password':
             def preserved(result):
                 if not result.successful:
@@ -286,7 +287,7 @@ class CommsLoginDialog(QDialog):
             except (ValueError, OSError) as error:
                 self.status.setText(f'Signed in, but the default session setting could not be saved: {error}')
                 return
-            self.status.setText('Password pathway ready. SSO remains in use for normal operations.'
+            self.status.setText('Password login ready. SSO remains in use for normal operations.'
                                 if self.login_method=='password' and result.value and result.value.get('normalAuthType')=='sso'
                                 else 'Signed in. Your Comms session is ready.')
             self.sign_in.setText('Sign In Again')
