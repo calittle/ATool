@@ -1,5 +1,35 @@
 # ATool Release Notes
 
+## v2.7.2
+
+Changes since the published v2.7.1 artifacts (source snapshot `e0bc4fc`).
+
+- Bundle OCCS CLI v1.4.4 (commit `65c8206`), replacing v1.4.3
+  (`a80d897`). Publishing older or copied package bundles now resolves missing
+  document-association relationship IDs from the current target before dry
+  runs and uploads. This prevents existing associations from being submitted
+  as replacements that can fail with SFD0374 after migration, while preserving
+  the copied document order, Always Trigger settings and intended membership.
+  Identity verification failures or ambiguous duplicate associations stop the
+  upload. The updated CLI also supports explicit-session JSON preflight reports
+  used when inspecting configuration objects.
+- Replace the compact publish confirmation with a resizable review dialog.
+  Show package, version, Comms session and configuration separately, and
+  distinguish changed components from planned uploads in a table. Use explicit
+  Publish and Cancel actions, with Cancel as the default.
+- Replace the copy confirmation and post-copy publish prompt with wider dialogs
+  that identify the source and target package versions. Keep the replacement
+  warning visible, including document order and Always Trigger settings, and
+  offer clear Copy to Shared Storage, Done and Publish to Comms actions.
+- Shorten sign-in, migration, settings and Technical Design explanations; move
+  supporting guidance into tooltips and make the settings-file location
+  available on demand. Preserve important warnings and display migration batches
+  as readable configuration names instead of raw JSON.
+- Fix cached layout resolution for conditional fragments containing rich-text
+  formatting, comparison symbols, mixed-case field names and wrapped filtered
+  length expressions. Preserve nested target markup and identify the document,
+  layout, content, source file and fragment location in resolver warnings.
+
 ## v2.7.1
 
 Changes since the published v2.7.0 artifacts (source snapshot `19fb321`).
