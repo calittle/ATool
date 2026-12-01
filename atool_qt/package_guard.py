@@ -16,6 +16,11 @@ def session_package_name(session):
     return session.name
 
 
+def session_package_folder(session):
+    """Use the bundle root even when opened through its manifest or template."""
+    return Path(session.bundle['root'] if session.bundle else session.source.parent).expanduser().resolve()
+
+
 class PackageGuard:
     def __init__(self, directory=None):
         self.directory = Path(directory) if directory is not None else Path(
@@ -25,9 +30,14 @@ class PackageGuard:
         self.lock = None
 
     @contextmanager
-    def reserve(self, name):
+    def reserve(self, folder):
         """Keep the previous reservation until the new package opens successfully."""
-        key = hashlib.sha256(str(name).strip().casefold().encode('utf-8')).hexdigest()
+        folder = Path(folder).expanduser().resolve()
+        # Filesystem identity also covers symlinks and case aliases on volumes
+        # that ignore case, without conflating distinct case-sensitive folders.
+        info = folder.stat()
+        identity = f'{info.st_dev}:{info.st_ino}'
+        key = hashlib.sha256(identity.encode('utf-8')).hexdigest()
         if key == self.key:
             yield lambda: None
             return
@@ -37,7 +47,8 @@ class PackageGuard:
         lock.setStaleLockTime(0)
         if not lock.tryLock(0):
             if lock.error() == QLockFile.LockError.LockFailedError:
-                raise ValueError(f'{name} is already open in another ATool window. Close that package there before opening it here.')
+                raise ValueError(f'This working folder is already open in another ATool window: {folder}. '
+                                 'Close it there or open a separate copy.')
             raise OSError('Could not reserve this package locally. Check access to the temporary folder.')
         committed = False
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 import copy
 import json
 import re
+from time import perf_counter
 from html import escape
 from pathlib import Path
 from datetime import date
@@ -27,13 +28,14 @@ from .data_queries import DataQueries
 from .validation_activity import ValidationActivity
 from atool_core.jsonpath_recommendations import selector_recommendations
 from .data_editing import DataEditing, display_path, display_paths
+from .data_preview import json_preview
 from .package_responses import PackageResponses
 from .package_documents import PackageDocumentTree
 from .clause_completion import ClauseComposeEdit
 from .activity import ActivityLog
 from .dialog_placement import DialogPlacement
 from .grids import CheckStateSortItem, configure_grid
-from .package_guard import PackageGuard, session_package_name
+from .package_guard import PackageGuard, session_package_folder
 from .favorites import FavoritesActions, FavoritesPanel
 
 ROLE = Qt.ItemDataRole.UserRole
@@ -119,14 +121,15 @@ def diagnostic_tree(tree, node):
     tree.expandAll()
 
 
-def condition_details(session, expression):
+def condition_details(session, expression, *, explanation=None):
     evaluator = ConditionDiagnostics(session.fields, bare_paths_require_match=session.bare_paths_require_match)
     try:
         resolved = evaluator._resolve_clause_expression_text_from_entries(session.clauses, expression)
     except ValueError as error:
         return {"label": expression, "passed": False if session.mapped else None,
                 "details": [str(error)]}
-    result = evaluator.explain(resolved, session.data, session.clauses)
+    result = (explanation if explanation is not None and resolved == expression else
+              evaluator.explain(resolved, session.data, session.clauses))
     if not session.mapped:
         def neutral(node):
             node["passed"] = None
@@ -145,6 +148,7 @@ class ManagerPanel(QWidget):
         super().__init__()
         self.kind = kind
         self.selector_checks_enabled = lambda: True
+        self.bare_paths_require_match = True
         self.source_changed = lambda source: False
         self.session: PackageSession | None = None
         self.mapping_token = None
@@ -372,11 +376,11 @@ class ManagerPanel(QWidget):
             if item.data(0, ROLE) == previous:
                 self.tree.setCurrentItem(item, 0, QItemSelectionModel.SelectionFlag.NoUpdate)
             item.setSelected(item.data(0, ROLE) in selected)
+        self.apply_filter(update_details=False)
         self.tree.blockSignals(False)
-        self.apply_filter()
         self.show_details(self.tree.currentItem())
 
-    def apply_filter(self, *_):
+    def apply_filter(self, *_, update_details=True):
         query = self.search.text().casefold().strip()
         visible = []
         if self.kind == 'fields' and self.field_view == 'path':
@@ -404,8 +408,13 @@ class ManagerPanel(QWidget):
                 parent = parent.parent()
         current = self.tree.currentItem()
         if not current or current.isHidden():
-            self.tree.setCurrentItem(visible[0] if visible else None)
-            self.show_details(self.tree.currentItem())
+            blocked = self.tree.blockSignals(True)
+            try:
+                self.tree.setCurrentItem(visible[0] if visible else None)
+            finally:
+                self.tree.blockSignals(blocked)
+            if update_details:
+                self.show_details(self.tree.currentItem())
         self.count.setText(f"{len(visible)} of {len(self.records())} {self.kind}")
 
     def show_details(self, current, *_):
@@ -435,9 +444,12 @@ class ManagerPanel(QWidget):
             self.package_status.setCursorPosition(0)
             self.package_status.setToolTip(record.get("status", ""))
             self.always_trigger.setChecked(record.get("always_trigger", False))
-            self.result.show_diagnostic(self.session.document_details(record))
+            details = self.session.document_details(record)
+            self.result.show_diagnostic(details)
             self.source.setPlainText(pretty({"Condition": record["source"].get("Condition")}))
-            diagnostic_tree(self.clauses_tree, condition_details(self.session, record.get("condition", "")))
+            explanation = next(iter(details.get('children', [])), None)
+            diagnostic_tree(self.clauses_tree, condition_details(self.session, record.get("condition", ""),
+                                                               explanation=explanation))
             if not record.get("in_at", True):
                 self.clauses_tree.clear()
                 self.source.setPlainText("No Assembly Template trigger entry. Apply a condition to add one for this package document.")
@@ -993,6 +1005,11 @@ class DataPanel(DataEditing, QWidget):
         splitter.addWidget(self.tree)
         splitter.addWidget(self.value)
         layout.addWidget(splitter, 1)
+        self.preview_notice = QLabel('Preview shortened for large values. Select a smaller branch to inspect more. '
+                                     'Copy and Save include the full data.')
+        self.preview_notice.setWordWrap(True)
+        self.preview_notice.hide()
+        layout.addWidget(self.preview_notice)
         self.install_editing(layout)
 
     def report_message(self, message):
@@ -1068,7 +1085,8 @@ class DataPanel(DataEditing, QWidget):
         self.report_message(f"{label} returned {len(results)} result(s).")
 
     def node(self, path: str, value: object) -> QTreeWidgetItem:
-        preview = f"{len(value)} items" if isinstance(value, (dict, list)) else json.dumps(value, ensure_ascii=False)
+        preview = (f"{len(value)} items" if isinstance(value, (dict, list)) else
+                   json.dumps(value[:120] if isinstance(value, str) else value, ensure_ascii=False))
         item = QTreeWidgetItem([display_path(path), preview[:120]])
         item.setToolTip(0, path)
         # Keep Python values intact: QVariant conversion can reorder object keys.
@@ -1106,7 +1124,9 @@ class DataPanel(DataEditing, QWidget):
 
     def show_value(self, current, *_):
         path = current.data(0, ROLE + 1) if current else None
-        self.value.setPlainText(pretty(self.values[path]) if path in self.values else "")
+        preview, shortened = json_preview(self.values[path]) if path in self.values else ('', False)
+        self.value.setPlainText(preview + '\n…' if shortened else preview)
+        self.preview_notice.setVisible(shortened)
         self.path.setText(path or "")
         self.update_edit_actions()
 
@@ -1116,14 +1136,22 @@ class MappingJob(QThread):
 
     def __init__(self, session: PackageSession, path: Path, parent):
         super().__init__(parent)
+        self.started_at = perf_counter()
         self.session = copy.deepcopy(session)
+        self.prepare_seconds = perf_counter() - self.started_at
+        self.read_seconds = self.map_seconds = 0.0
         self.path = path
         self.result = None
         self.error = ""
 
     def run(self):
         try:
-            self.session.map_data(read_json(self.path), self.path.name)
+            started = perf_counter()
+            data = read_json(self.path)
+            self.read_seconds = perf_counter() - started
+            started = perf_counter()
+            self.session.map_data(data, self.path.name)
+            self.map_seconds = perf_counter() - started
             self.session.data_path = self.path.expanduser().resolve()
             self.result = self.session
         except Exception as error:
@@ -1442,7 +1470,7 @@ class WorkspaceWindow(ValidationActivity, FavoritesActions, AuthoringActions, QM
             self.report_error("Could not open package", str(error))
             return False
         try:
-            with self.package_guard.reserve(session_package_name(session)) as commit:
+            with self.package_guard.reserve(session_package_folder(session)) as commit:
                 if not self.prepare_shared_exit():
                     return False
                 self.editor = None
@@ -1511,10 +1539,15 @@ class WorkspaceWindow(ValidationActivity, FavoritesActions, AuthoringActions, QM
             self.report_error("Could not map data", error)
             self.set_session(self.session, preserve_selection=True)
         else:
+            started = perf_counter()
             self.set_session(session, preserve_selection=True)
+            refresh_seconds = perf_counter() - started
             self.settings.setValue("lastDataFile", str(self.job.path))
             matched = sum(bool(doc.get("triggered")) for doc in session.documents)
             self.log(f"Mapped {session.data_name}: {matched} of {len(session.documents)} documents matched.")
+            self.log(f"Data loading: {perf_counter() - self.job.started_at:.2f}s total "
+                     f"(prepare {self.job.prepare_seconds:.2f}s, read {self.job.read_seconds:.2f}s, "
+                     f"map {self.job.map_seconds:.2f}s, refresh {refresh_seconds:.2f}s).")
 
     def mapping_finished(self):
         job, self.job = self.job, None

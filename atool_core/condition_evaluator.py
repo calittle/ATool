@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+from functools import lru_cache
 
 
 class ConditionEvaluator:
@@ -14,6 +15,11 @@ class ConditionEvaluator:
         # the cache local to that run (and therefore safe from stale payloads).
         self._path_segments_cache: dict[str, tuple[str, ...]] = {}
         self._path_values_cache: dict[tuple[int, str], list[object]] = {}
+        self._path_prefix_cache: dict[tuple[int, tuple[str, ...]], list[object]] = {}
+        self._path_selectors_cache: dict[str, tuple[str, list[str]]] = {}
+        self._deep_values_cache: dict[tuple[int, str], list[object]] = {}
+        # Keep roots alive while caching by identity, including empty matches.
+        self._path_payloads: dict[int, object] = {}
 
     def _evaluate_document_condition(
             self,
@@ -41,10 +47,9 @@ class ConditionEvaluator:
             comms_compatible: bool = True,
             warnings: list[str] | None = None,
         ) -> bool:
-            expr = self._strip_outer_parens(expression)
+            expr, issues, or_parts, and_parts, negated_expr = self._condition_structure(expression)
             # Validate before short circuiting or negation: malformed paths must
             # never become successful missing-value checks (or inverted failures).
-            issues = self._condition_path_syntax_issues(expr)
             if issues:
                 if warnings is not None:
                     for issue in issues:
@@ -53,7 +58,6 @@ class ConditionEvaluator:
             if not expr:
                 return True
 
-            or_parts = self._split_top_level_operator(expr, "||")
             if len(or_parts) > 1:
                 return any(
                     self._evaluate_condition_expression(
@@ -65,7 +69,6 @@ class ConditionEvaluator:
                     for part in or_parts
                 )
 
-            and_parts = self._split_top_level_operator(expr, "&&")
             if len(and_parts) > 1:
                 return all(
                     self._evaluate_condition_expression(
@@ -77,7 +80,6 @@ class ConditionEvaluator:
                     for part in and_parts
                 )
 
-            negated_expr = self._unwrap_condition_negation(expr)
             if negated_expr is not None:
                 return not self._evaluate_condition_expression(
                     negated_expr,
@@ -92,6 +94,20 @@ class ConditionEvaluator:
                 comms_compatible=comms_compatible,
                 warnings=warnings,
             )
+
+    @classmethod
+    @lru_cache(maxsize=4096)
+    def _condition_structure(cls, expression: str):
+        """Parse authored syntax once; never cache a payload-dependent result."""
+        expr = cls._strip_outer_parens(expression)
+        issues = tuple(cls._condition_path_syntax_issues(expr))
+        if issues or not expr:
+            return expr, issues, (), (), None
+        or_parts = tuple(cls._split_top_level_operator(expr, '||'))
+        if len(or_parts) > 1:
+            return expr, issues, or_parts, (), None
+        and_parts = tuple(cls._split_top_level_operator(expr, '&&'))
+        return expr, issues, or_parts, and_parts, cls._unwrap_condition_negation(expr)
 
     def _evaluate_atomic_condition(
             self,
@@ -545,6 +561,7 @@ class ConditionEvaluator:
             return left == right
 
     @staticmethod
+    @lru_cache(maxsize=4096)
     def _parse_condition_literal(text: str) -> tuple[object, bool]:
             stripped = text.strip()
             if (stripped.startswith("'") and stripped.endswith("'")) or (
@@ -580,6 +597,7 @@ class ConditionEvaluator:
             return None, False
 
     @staticmethod
+    @lru_cache(maxsize=4096)
     def _condition_syntax_text(text: str) -> str:
         """Hide regex punctuation from structural scans, retaining source offsets."""
         if "=~" not in text:
@@ -623,6 +641,7 @@ class ConditionEvaluator:
         return "".join(masked)
 
     @staticmethod
+    @lru_cache(maxsize=4096)
     def _find_top_level_comparison(expression: str) -> tuple[str, str, str] | None:
             text = expression
             operators = ("=~", "==", "!=", "<=", ">=", "<", ">")
@@ -675,6 +694,7 @@ class ConditionEvaluator:
             return None
 
     @staticmethod
+    @lru_cache(maxsize=4096)
     def _find_top_level_word_operator(expression: str, operator: str) -> tuple[str, str] | None:
             text = expression
             operator_text = operator.strip()
@@ -821,6 +841,7 @@ class ConditionEvaluator:
             return operand
 
     @staticmethod
+    @lru_cache(maxsize=4096)
     def _strip_outer_parens(text: str) -> str:
             expression = str(text or "").strip()
             while expression.startswith("(") and expression.endswith(")"):
@@ -873,6 +894,7 @@ class ConditionEvaluator:
                 return []
 
             cache_key = (id(payload), normalized_path)
+            self._path_payloads[id(payload)] = payload
             cached = self._path_values_cache.get(cache_key)
             if cached is not None:
                 return cached
@@ -889,11 +911,19 @@ class ConditionEvaluator:
             if not segments:
                 return []
             nodes: list[object] = [payload]
-            for segment in segments[1:]:
+            for index, segment in enumerate(segments[1:], 1):
+                prefix_key = (id(payload), segments[:index + 1])
+                cached_prefix = self._path_prefix_cache.get(prefix_key)
+                if cached_prefix is not None:
+                    nodes = cached_prefix
+                    if not nodes:
+                        break
+                    continue
                 next_nodes: list[object] = []
                 for node in nodes:
                     next_nodes.extend(self._resolve_path_segment(node, segment))
                 nodes = next_nodes
+                self._path_prefix_cache[prefix_key] = nodes
                 if not nodes:
                     break
             self._path_values_cache[cache_key] = nodes
@@ -922,6 +952,11 @@ class ConditionEvaluator:
             return results
 
     def _deep_find_values(self, node: object, key: str) -> list[object]:
+            cache_key = (id(node), key)
+            cached = self._deep_values_cache.get(cache_key)
+            if cached is not None:
+                return cached
+            self._path_payloads[id(node)] = node
             # An explicit stack avoids recursive-call overhead and recursion
             # limits for the deeply nested payloads accepted by ATool.
             matches: list[object] = []
@@ -934,10 +969,15 @@ class ConditionEvaluator:
                     stack.extend(reversed(list(current.values())))
                 elif isinstance(current, list):
                     stack.extend(reversed(current))
+            self._deep_values_cache[cache_key] = matches
             return matches
 
     def _resolve_path_segment(self, node: object, segment: str) -> list[object]:
-            base_name, brackets = self._split_path_segment(segment)
+            selectors = self._path_selectors_cache.get(segment)
+            if selectors is None:
+                selectors = self._split_path_segment(segment)
+                self._path_selectors_cache[segment] = selectors
+            base_name, brackets = selectors
             current_nodes: list[object] = [node]
 
             if base_name == "length()":

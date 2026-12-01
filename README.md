@@ -35,6 +35,12 @@ Extract the ZIP, then double-click the application. On macOS you can move
 `ATool.app` to Applications; on Windows keep `ATool.exe` with its `_internal`
 folder.
 
+Use **File → New Window** to work with separate package copies side by side,
+including an edit copy and a testing copy of the same package. Each window can
+map its own data. ATool blocks opening the same working folder in two windows,
+including when opened through its manifest, template, or a folder shortcut.
+Shared package edit locks still apply.
+
 These downloads include Python, Qt/PySide6, Qt WebEngine, Node.js, OCCS CLI and
 its npm dependencies. No Python/Node installation, virtual environment,
 dependency installation, or terminal launcher is needed. 

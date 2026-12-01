@@ -12,6 +12,7 @@ from PySide6.QtWidgets import QApplication, QAbstractItemView, QCheckBox, QCombo
 
 from .clauses import ClauseComposer
 from .editor import PackageEditor
+from .package_guard import session_package_folder
 from .data_queries import DataQueries
 from .package_documents import PackageDocumentActions
 from .jsonpath_audit import JSONPathAuditActions
@@ -601,7 +602,11 @@ class AuthoringActions(JSONPathAuditActions, WorkspaceStatus, PackageDocumentAct
                 return False
             path = Path(filename)
         try:
-            destination = self.editor.save(path, check_length_paths=self.comms.settings.get("check_jsonpath_length", False) is True)
+            same_source = path is None or (self.session.source is not None and path.resolve()==self.session.source.resolve())
+            folder = session_package_folder(self.session) if same_source else path.expanduser().resolve().parent
+            with self.package_guard.reserve(folder) as commit:
+                destination = self.editor.save(path, check_length_paths=self.comms.settings.get("check_jsonpath_length", False) is True)
+                commit()
         except (OSError, ValueError) as error:
             self.report_error("Could not save", str(error))
             return False

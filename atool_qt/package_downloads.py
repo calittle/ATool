@@ -3,6 +3,7 @@ import copy
 import shutil
 import tempfile
 import time
+from contextlib import ExitStack
 from datetime import datetime
 from pathlib import Path
 
@@ -13,7 +14,7 @@ from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QLineEdit, QMessageB
 
 from .package_responses import PackageResponses
 from .session import PackageSession
-from .package_guard import session_package_name
+from .package_guard import session_package_folder
 from .shared_packages import json_object, manifest, names, segment, timestamp
 
 
@@ -221,7 +222,8 @@ class PackageDownloadActions:
         root=Path(str(result.get('bundlePath') or requested)).expanduser().resolve()
         value=manifest(root)
         session=PackageSession.open(root)
-        with self.package_guard.reserve(session_package_name(session)) as commit:
+        with ExitStack() as reservations:
+            commit=reservations.enter_context(self.package_guard.reserve(session_package_folder(session)))
             store=self.shared_store()
             if shared:
                 package_dir=store.package_dir(value)
@@ -242,6 +244,7 @@ class PackageDownloadActions:
                 entry=store.publish(root,initial=True,reason='retrievedFromComms')
                 local=store.open_copy(entry,'edit')
                 session=PackageSession.open(local)
+                commit=reservations.enter_context(self.package_guard.reserve(session_package_folder(session)))
                 context,mode=entry['package_dir'],'edit'
             else:
                 context,mode=store.restore_context(root)

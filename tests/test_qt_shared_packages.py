@@ -607,25 +607,61 @@ class SharedPackageInterfaceTests(unittest.TestCase):
         self.assertEqual('target-2',store.entry(targets['2']['package_dir'])['manifest']['version']['uuid'])
         self.assertIsNone(store.entry(targets['2']['package_dir'])['lock'])
 
-    def test_second_window_cannot_open_same_package_via_shared_local_raw_or_download(self):
-        from PySide6.QtWidgets import QMessageBox
+    def test_edit_and_testing_copies_open_side_by_side_without_changing_edit_lock(self):
         window = self.window
         with patch.object(window, 'require_shared_sync', return_value=True):
             self.assertTrue(window.open_shared_entry(self.entry, 'edit'))
         lock_path = window.shared_store().lock_path(self.entry['package_dir'])
         original_lock = lock_path.read_bytes()
         other = self.second_window()
+        self.assertTrue(other.open_shared_entry(self.entry, 'testing'))
+        self.assertEqual(window.shared_mode, 'edit')
+        self.assertEqual(other.shared_mode, 'testing')
+        self.assertEqual(window.session.name, other.session.name)
+        self.assertNotEqual(window.session.bundle['root'], other.session.bundle['root'])
+        self.assertEqual(original_lock, lock_path.read_bytes())
+        # Separate local downloads of the same package are allowed as well.
+        with patch('atool_qt.shared_actions.QMessageBox.question') as question:
+            other.install_download({}, self.root/'original', False)
+        question.assert_not_called()
+        self.assertEqual(other.session.bundle['root'], (self.root/'original').resolve())
+        self.assertEqual(original_lock, lock_path.read_bytes())
+        self.assertEqual(self.errors, [])
+
+    def test_shared_download_reserves_final_edit_folder_and_releases_download_folder(self):
+        window = self.window
+        downloaded = self.root/'original'
+        with patch.object(window, 'require_shared_sync', return_value=True):
+            window.install_download({}, downloaded, True)
+        self.assertEqual(window.shared_mode, 'edit')
+        local = window.session.bundle['root']
+        self.assertNotEqual(local, downloaded)
+        other = self.second_window()
+        self.assertTrue(other.open_package(downloaded))
+        with patch.object(other, 'report_error') as errors:
+            self.assertFalse(other.open_package(local))
+        self.assertIn('already open', errors.call_args.args[1])
+
+    def test_same_working_folder_is_blocked_via_bundle_manifest_template_and_resume(self):
+        from PySide6.QtWidgets import QMessageBox
+        window = self.window
+        with patch.object(window, 'require_shared_sync', return_value=True):
+            self.assertTrue(window.open_shared_entry(self.entry, 'edit'))
+        root = window.session.bundle['root']
+        lock_path = window.shared_store().lock_path(self.entry['package_dir'])
+        original_lock = lock_path.read_bytes()
+        other = self.second_window()
         with patch.object(other, 'report_error') as errors, \
                 patch.object(other, 'prepare_shared_exit') as exit_previous, \
-                patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.No):
+                patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes):
             self.assertFalse(other.open_shared_entry(self.entry, 'edit'))
-            self.assertFalse(other.open_shared_entry(self.entry, 'testing'))
-            for path in (self.root/'original', self.root/'original'/'occs-package.json', window.session.source):
+            for path in (root, root/'occs-package.json', window.session.source):
                 self.assertFalse(other.open_package(path))
-            self.assertEqual(errors.call_count, 5)
-            self.assertIn('already open', errors.call_args.args[1])
-            with self.assertRaisesRegex(ValueError, 'already open'):
-                other.install_download({}, self.root/'original', True)
+            self.assertEqual(errors.call_count, 4)
+            self.assertIn('working folder is already open', errors.call_args.args[1])
+            for shared in (False, True):
+                with self.assertRaisesRegex(ValueError, 'already open'):
+                    other.install_download({}, root, shared)
             exit_previous.assert_not_called()
         self.assertIsNone(other.session)
         self.assertEqual(original_lock, lock_path.read_bytes())
@@ -638,6 +674,25 @@ class SharedPackageInterfaceTests(unittest.TestCase):
             self.assertFalse(other.open_package(self.root/'original'))
         self.assertTrue(window.close_package())
         self.assertTrue(other.open_package(self.root/'original'))
+
+    def test_save_as_transfers_folder_reservation_and_rejects_an_open_destination(self):
+        from PySide6.QtWidgets import QFileDialog
+        window = self.window
+        original = self.root/'original'
+        self.assertTrue(window.open_package(original))
+        other = self.second_window()
+        destination = self.root/'saved.json'
+        with patch.object(QFileDialog, 'getSaveFileName', return_value=(str(destination), 'JSON')):
+            self.assertTrue(window.save_package(save_as=True))
+        self.assertTrue(other.open_package(original))
+        with patch.object(other, 'report_error') as errors:
+            self.assertFalse(other.open_package(destination))
+        self.assertIn('already open', errors.call_args.args[1])
+        target = original/'copy.json'
+        with patch.object(QFileDialog, 'getSaveFileName', return_value=(str(target), 'JSON')):
+            self.assertFalse(window.save_package(save_as=True))
+        self.assertFalse(target.exists())
+        self.assertEqual(window.session.source, destination.resolve())
 
     def test_cancelled_switch_keeps_current_package_and_releases_new_reservation(self):
         window = self.window

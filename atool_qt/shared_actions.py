@@ -496,13 +496,13 @@ class SharedPackageActions:
                     return self.open_package(resume)
             if mode is None:
                 mode='edit' if QMessageBox.question(self,'Open Shared Package','Lock this version for edit? Choose No to open a testing copy.',QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)==QMessageBox.StandardButton.Yes else 'testing'
-            with self.package_guard.reserve(entry['package_name']) as commit:
-                if not self.confirm_discard() or not self.prepare_shared_exit():
-                    return False
-                if mode=='edit' and not self.require_shared_sync('create this shared package lock'):
-                    return False
-                local=store.open_copy(entry,mode)
-                session=PackageSession.open(local)
+            if not self.confirm_discard() or not self.prepare_shared_exit():
+                return False
+            if mode=='edit' and not self.require_shared_sync('create this shared package lock'):
+                return False
+            local=store.open_copy(entry,mode)
+            session=PackageSession.open(local)
+            with self.package_guard.reserve(local) as commit:
                 self.editor=None
                 self.set_session(session)
                 commit()
@@ -560,7 +560,9 @@ class SharedPackageActions:
                 return False
         try:
             entry=store.entry(self.shared_package_dir)
-            if entry and entry.get('lock') and store.owned(entry['lock'],store.owner):
+            if (self.shared_mode=='edit' and entry and entry.get('lock')
+                    and store.owned(entry['lock'],store.owner)
+                    and Path(entry['lock'].get('bundleDir', '')).expanduser().resolve()==self.current_bundle_dir().resolve()):
                 if QMessageBox.question(self,'Close Shared Package','Release your edit lock before continuing?',QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)==QMessageBox.StandardButton.Yes:
                     if not self.require_shared_sync('release this shared package lock'):
                         return False
