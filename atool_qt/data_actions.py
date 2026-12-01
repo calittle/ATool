@@ -491,7 +491,8 @@ class ResolveDialog(QDialog):
         return LayoutResolver(Path(self.cache.text()).expanduser(), self.package, self.document['name'], data,
                               effective_date=self.date.date().toString('yyyy-MM-dd'),
                               system_fields={'PackagePageNum': self.page.value(), 'GRIDPAGENUMBER': self.grid_page.value()},
-                              assembly_template=template)
+                              assembly_template=template,
+                              bare_paths_require_match=self.session.bare_paths_require_match)
 
     def refresh_layouts(self, *_):
         try:

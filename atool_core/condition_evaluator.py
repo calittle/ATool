@@ -5,8 +5,10 @@ import re
 
 
 class ConditionEvaluator:
-    def __init__(self, fields: list[dict[str, object]] | None = None) -> None:
+    def __init__(self, fields: list[dict[str, object]] | None = None, *,
+                 bare_paths_require_match: bool = False) -> None:
         self._loaded_fields = fields or []
+        self.bare_paths_require_match = bare_paths_require_match
         # An evaluator is normally scoped to one mapping run.  Paths and their
         # results are reused heavily by fields and document conditions, so keep
         # the cache local to that run (and therefore safe from stale payloads).
@@ -182,6 +184,8 @@ class ConditionEvaluator:
     ) -> bool:
         values = self._evaluate_condition_operand(data_payload, expression)
         path = self._normalize_condition_path(expression)
+        if self.bare_paths_require_match:
+            return bool(values)
         if not comms_compatible or not self._is_indefinite_condition_path(path):
             return bool(values)
         passed = self._condition_path_exists(data_payload, path)

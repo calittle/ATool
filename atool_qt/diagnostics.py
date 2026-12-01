@@ -378,7 +378,7 @@ class ConditionDiagnostics(ConditionEvaluator):
             f"Check: {expr}",
             ("Expected: Comms bare-path existence check; an empty result can pass. "
              "Use 'empty false' to require matching values."
-             if self._is_indefinite_condition_path(self._normalize_condition_path(expr))
+             if not self.bare_paths_require_match and self._is_indefinite_condition_path(self._normalize_condition_path(expr))
              else "Expected: path/expression should find at least one value."),
             f"Found: {self._humanize_condition_detail(details)}",
         ]

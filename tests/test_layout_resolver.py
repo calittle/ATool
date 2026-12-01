@@ -12,6 +12,17 @@ from atool_core.layout_resolver import LayoutResolver, format_report
 
 
 class LayoutResolverTests(unittest.TestCase):
+    def test_optional_bare_path_match_requirement_controls_resolve(self):
+        template_path = self.cache / 'packages/Pkg/versions/v1/AssemblyTemplate.json'
+        template = json.loads(template_path.read_text())
+        template['Documents'][0]['Condition'] = '$..customerContactDetails[?(@.contactType == "LETTER")]'
+        template_path.write_text(json.dumps(template))
+        self.assertFalse(LayoutResolver(self.cache, 'Pkg', 'Doc', {}).resolve('header')['document_triggered'])
+        for enabled in (False, True):
+            result = LayoutResolver(self.cache, 'Pkg', 'Doc', {},
+                                    bare_paths_require_match=enabled).resolve('header')
+            self.assertEqual(not enabled, result['document_triggered'])
+
     def setUp(self) -> None:
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)

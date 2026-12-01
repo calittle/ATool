@@ -22,6 +22,17 @@ def config_result():
 
 
 class SettingsStorageTests(unittest.TestCase):
+    def test_bare_path_match_default_for_new_and_existing_settings(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / 'user.json'
+            self.assertIs(True, UserSettings(path).get('bare_paths_require_match'))
+            path.write_text(json.dumps({'occs': {'session_alias': 'np'}}))
+            settings = UserSettings(path)
+            self.assertIs(True, settings.get('bare_paths_require_match'))
+            settings.payload['occs']['bare_paths_require_match'] = False
+            settings.save()
+            self.assertIs(False, UserSettings(path).get('bare_paths_require_match'))
+
     def test_language_defaults_and_validation(self):
         with tempfile.TemporaryDirectory() as temporary:
             settings = UserSettings(Path(temporary) / 'settings.json')
@@ -233,6 +244,40 @@ class SettingsStorageTests(unittest.TestCase):
 
 
 class SettingsConfigInterfaceTests(unittest.TestCase):
+    def test_bare_path_setting_persists_and_remaps_current_session(self):
+        from atool_qt.session import PackageSession
+        from atool_qt.window import condition_details
+        path = "$..customerContactDetails[?(@.contactType == 'CM-CMPLTRCH')]"
+        session = PackageSession.from_payload({'Documents': [{
+            '$$Id': 'Letter', 'Condition': path}], 'Fields': []})
+        session.clauses = [{'name': 'Contact', 'expression': path}]
+        session.map_data({'billPrint': {}}, 'bill.json')
+        self.window.set_session(session)
+        self.assertFalse(session.documents[0]['triggered'])
+        original = copy.deepcopy(session.payload)
+        for enabled in (False, True):
+            dialog = SettingsDialog(self.window)
+            self.addCleanup(dialog.close)
+            control = dialog.controls[('occs', 'bare_paths_require_match')]
+            advanced = dialog.tabs.widget(next(i for i in range(dialog.tabs.count())
+                                               if dialog.tabs.tabText(i) == 'Advanced'))
+            self.assertTrue(advanced.isAncestorOf(control))
+            self.assertEqual(not enabled, control.isChecked())
+            control.setChecked(enabled)
+            dialog.save()
+            self.assertEqual(QDialog.DialogCode.Accepted, dialog.result(), dialog.status.text())
+            self.assertIs(enabled, UserSettings(self.root / 'user.json').get('bare_paths_require_match'))
+            self.assertEqual(not enabled, session.documents[0]['triggered'])
+            self.assertEqual(not enabled, condition_details(session, path)['passed'])
+            self.assertEqual(original, session.payload)
+            self.assertEqual(enabled, self.window.data.bare_paths_require_match)
+            self.window.favorites.set_session(session, {'clauses': ['Contact']})
+            self.assertEqual(not enabled, self.window.favorites.rows[0][3])
+            self.window.data.mode.setCurrentText('Condition')
+            self.window.data.search.setText(path)
+            self.window.data.run_search()
+            self.assertEqual('FAIL' if enabled else 'PASS', self.window.data.tree.topLevelItem(0).text(1))
+
     @classmethod
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])

@@ -54,6 +54,7 @@ class LayoutResolver:
         at_version: str | None = None,
         system_fields: dict[str, Any] | None = None,
         assembly_template: dict[str, Any] | None = None,
+        bare_paths_require_match: bool = True,
     ) -> None:
         self.cache_root = Path(cache_root)
         self.package = package
@@ -66,7 +67,7 @@ class LayoutResolver:
             "GRIDPAGENUMBER": 1,
             **(system_fields or {}),
         }
-        self.evaluator = ConditionEvaluator()
+        self.evaluator = ConditionEvaluator(bare_paths_require_match=bare_paths_require_match)
         self.warnings: list[str] = []
         self._field_cache: dict[str, dict[str, Any]] = {}
         self._content_stack: list[str] = []

@@ -120,7 +120,7 @@ def diagnostic_tree(tree, node):
 
 
 def condition_details(session, expression):
-    evaluator = ConditionDiagnostics(session.fields)
+    evaluator = ConditionDiagnostics(session.fields, bare_paths_require_match=session.bare_paths_require_match)
     try:
         resolved = evaluator._resolve_clause_expression_text_from_entries(session.clauses, expression)
     except ValueError as error:
@@ -955,6 +955,7 @@ class DataPanel(DataEditing, QWidget):
     def __init__(self):
         super().__init__()
         self.selector_checks_enabled = lambda: True
+        self.bare_paths_require_match = True
         self.values = {}
         self.payload = None
         self.mapped = False
@@ -1029,7 +1030,7 @@ class DataPanel(DataEditing, QWidget):
         if not query:
             self.clear_search()
             return
-        evaluator = DataQueries(self.fields)
+        evaluator = DataQueries(self.fields, bare_paths_require_match=self.bare_paths_require_match)
         mode = self.mode.currentText()
         messages = selector_recommendations(query, self.payload, mapped=True) if (
             self.selector_checks_enabled() and
@@ -1361,6 +1362,11 @@ class WorkspaceWindow(ValidationActivity, FavoritesActions, AuthoringActions, QM
             self.refreshing = previous
 
     def set_session_widgets(self, session: PackageSession, *, preserve_selection=False):
+        require_match = self.comms.settings.get('bare_paths_require_match', True) is True
+        if session.bare_paths_require_match != require_match:
+            session.bare_paths_require_match = require_match
+            if session.mapped:
+                session.map_data(session.data, session.data_name)
         self.prepare_editor(session)
         self.session = session
         for panel in (self.documents, self.fields, self.layouts):
@@ -1369,6 +1375,7 @@ class WorkspaceWindow(ValidationActivity, FavoritesActions, AuthoringActions, QM
         self.documents.set_session(session, preserve_selection=preserve_selection)
         self.fields.set_session(session, preserve_selection=preserve_selection)
         self.refresh_favorites()
+        self.data.bare_paths_require_match = session.bare_paths_require_match
         self.data.set_data(session.data, mapped=session.mapped, fields=session.fields)
         self.refresh_validation_messages()
         if hasattr(self, 'content'):

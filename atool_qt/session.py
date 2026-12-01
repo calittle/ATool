@@ -58,6 +58,7 @@ class PackageSession:
     payload: dict = field(default_factory=dict)
     bundle: dict = field(default_factory=dict)
     data_path: Path | None = None
+    bare_paths_require_match: bool = True
 
     @classmethod
     def open(cls, path: Path) -> "PackageSession":
@@ -207,7 +208,7 @@ class PackageSession:
     def document_details(self, doc: dict) -> dict:
         if not self.mapped:
             return {"label": "Map JSON data to evaluate conditions", "passed": None, "details": []}
-        evaluator = ConditionDiagnostics(self.fields)
+        evaluator = ConditionDiagnostics(self.fields, bare_paths_require_match=self.bare_paths_require_match)
         condition = evaluator.explain(doc["condition"], self.data, self.clauses) if doc.get("in_at") else None
         details = []
         if doc.get("associated") is False:
@@ -222,7 +223,7 @@ class PackageSession:
                 "children": [condition] if condition else []}
 
     def map_data(self, data: object, name: str) -> None:
-        evaluator = ConditionEvaluator(self.fields)
+        evaluator = ConditionEvaluator(self.fields, bare_paths_require_match=self.bare_paths_require_match)
         # Build all results first so failed jobs cannot leave partial mapping state.
         values = [evaluator._extract_values_by_path(data, item["true_path"]) for item in self.fields]
         triggers = []
@@ -241,7 +242,8 @@ class PackageSession:
         self.mapping_revision += 1
 
     def layouts_for(self, document: dict) -> list[dict]:
-        return layout_nodes(document, self.data, self.mapped, self.fields, self.clauses)
+        return layout_nodes(document, self.data, self.mapped, self.fields, self.clauses,
+                            bare_paths_require_match=self.bare_paths_require_match)
 
 
 def clean_clauses(entries: object) -> list[dict]:

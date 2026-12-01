@@ -50,7 +50,7 @@ class FavoritesPanel(QWidget):
     def set_session(self, session, favorites):
         self.session = session
         self.rows = []
-        evaluator = ConditionDiagnostics(session.fields)
+        evaluator = ConditionDiagnostics(session.fields, bare_paths_require_match=session.bare_paths_require_match)
         for kind, records in (('fields', session.fields), ('clauses', session.clauses)):
             selected = favorites.get(kind, [])
             for record in records:

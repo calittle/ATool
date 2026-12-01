@@ -5,8 +5,9 @@ from .diagnostics import ConditionDiagnostics
 from .paths import PathNormalizer
 
 
-def layout_nodes(document: dict, data: object, mapped: bool, fields: list[dict], clauses: list[dict]) -> list[dict]:
-    evaluator = ConditionDiagnostics(fields)
+def layout_nodes(document: dict, data: object, mapped: bool, fields: list[dict], clauses: list[dict], *,
+                 bare_paths_require_match: bool = True) -> list[dict]:
+    evaluator = ConditionDiagnostics(fields, bare_paths_require_match=bare_paths_require_match)
     normalizer = PathNormalizer()
 
     def relative(path: str, parent_path: str) -> str:

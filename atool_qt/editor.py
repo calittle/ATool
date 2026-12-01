@@ -122,6 +122,7 @@ class PackageEditor:
         rebuilt.clauses = current.clauses
         rebuilt.bundle = current.bundle
         rebuilt.data_path = current.data_path
+        rebuilt.bare_paths_require_match = current.bare_paths_require_match
         if self.associations is not None:
             rebuilt.incorporate_package_documents({"associations": self.associations})
         revision = current.mapping_revision

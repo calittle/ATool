@@ -31,6 +31,62 @@ def bill_payload(*rows):
 
 
 class ConditionEvaluatorTests(unittest.TestCase):
+    def test_optional_bare_path_match_requirement(self):
+        path = "$..customerContactDetails[?(@.contactType == 'CM-CMPLTRCH')]"
+        strict = ConditionEvaluator(bare_paths_require_match=True)
+        for payload, expected in (
+            ({'billPrint': {}}, False),
+            ({'customerContactDetails': []}, False),
+            ({'customerContactDetails': [{'contactType': 'OTHER'}]}, False),
+            ({'customerContactDetails': [{'contactType': 'CM-CMPLTRCH'}]}, True),
+        ):
+            with self.subTest(payload=payload):
+                warnings = []
+                self.assertEqual(expected, strict._evaluate_document_condition(
+                    f'$[?({path})]', payload, warnings=warnings))
+                self.assertEqual([], warnings)
+                self.assertEqual(expected, ConditionDiagnostics(bare_paths_require_match=True).explain(
+                    path, payload)['passed'])
+                self.assertEqual(not expected, strict._evaluate_document_condition(f'!({path})', payload))
+                # Explicit checks keep their existing meaning in either mode.
+                for expression in (path + ' empty false', path + ' empty true',
+                                   "$.missing == null", "$.missing != 'x'"):
+                    self.assertEqual(ConditionEvaluator(bare_paths_require_match=False)._evaluate_document_condition(expression, payload),
+                                     strict._evaluate_document_condition(expression, payload))
+                self.assertEqual(expected, strict._evaluate_document_condition(
+                    f'({path}) && $.enabled == true', dict(payload, enabled=True)))
+        self.assertTrue(ConditionEvaluator(bare_paths_require_match=False)._evaluate_document_condition(path, {}))
+        # A selected false or zero is still a matching value.
+        for value in (False, 0, '', None):
+            self.assertTrue(strict._evaluate_document_condition('$.value', {'value': value}))
+        self.assertTrue(strict._evaluate_document_condition('', {}))
+
+    def test_strict_mapping_and_layout_details_agree_without_rewriting_conditions(self):
+        path = "$..customerContactDetails[?(@.contactType == 'CM-CMPLTRCH')]"
+        session = PackageSession.from_payload({'Documents': [{
+            '$$Id': 'Letter', 'Condition': path,
+            'Layouts': [{'$$Id': 'layout', 'Condition': path,
+                         'Contents': [{'$$Id': 'content', 'Condition': path}]}],
+        }], 'Fields': []})
+        self.assertTrue(session.bare_paths_require_match)
+        for data, expected in (({}, False), ({'customerContactDetails': [
+                {'contactType': 'CM-CMPLTRCH'}]}, True)):
+            session.map_data(data, 'contact.json')
+            doc = session.documents[0]
+            self.assertEqual(expected, doc['triggered'])
+            self.assertEqual(expected, session.document_details(doc)['children'][0]['passed'])
+            # Evaluate child conditions under an included parent as well.
+            layout = session.layouts_for(dict(doc, triggered=True))[0]
+            self.assertEqual(expected, layout['state'])
+            self.assertEqual(expected, layout['details'][0]['passed'])
+            self.assertEqual(expected, layout['children'][0]['state'])
+            self.assertNotIn('empty result can pass', ' '.join(layout['details'][0]['details']))
+            from atool_qt.editor import PackageEditor
+            PackageEditor(session).rebuild()
+            self.assertTrue(session.bare_paths_require_match)
+            self.assertEqual(expected, session.documents[0]['triggered'])
+        self.assertEqual(path, session.payload['Documents'][0]['Condition'])
+
     def test_bare_filtered_paths_follow_jayway_existence_checks(self):
         # Verified against Jayway 2.8.0 and 2.9.0: a defined empty result
         # passes, but REQUIRE_PROPERTIES rejects missing traversed members.
@@ -48,8 +104,8 @@ class ConditionEvaluatorTests(unittest.TestCase):
             for suffix, expected in (('', bare), ('.leaf', leaf)):
                 with self.subTest(payload=payload, suffix=suffix):
                     condition = f'$[?({path}{suffix})]'
-                    self.assertEqual(expected, ConditionEvaluator()._evaluate_document_condition(condition, payload))
-                    self.assertEqual(expected, ConditionDiagnostics().explain(condition, payload)['passed'])
+                    self.assertEqual(expected, ConditionEvaluator(bare_paths_require_match=False)._evaluate_document_condition(condition, payload))
+                    self.assertEqual(expected, ConditionDiagnostics(bare_paths_require_match=False).explain(condition, payload)['passed'])
 
     def test_bare_wildcard_and_recursive_existence_checks(self):
         for path, payload, expected in (
@@ -63,9 +119,9 @@ class ConditionEvaluatorTests(unittest.TestCase):
             ("@['rows'][?(@.value == 1)]['leaf']", {'rows': [{'value': 1}]}, False),
         ):
             with self.subTest(path=path, payload=payload):
-                self.assertEqual(expected, ConditionEvaluator()._evaluate_document_condition(path, payload))
+                self.assertEqual(expected, ConditionEvaluator(bare_paths_require_match=False)._evaluate_document_condition(path, payload))
 
-    def test_calculation_details_empty_optin_triggers_and_explains_comms_behavior(self):
+    def test_calculation_details_empty_optin_explains_legacy_existence_behavior(self):
         optin = ("@.billPrint.billDetails.cmElements.accountChars"
                  "[?(@.acctCharacteristicType == 'CM-RSEXP' && @.acctCharacteristicValue == 'Y')]")
         condition = f'$[?({optin} && (@.nonRT == true || (@.res == true && @.staff == false)))]'
@@ -75,6 +131,7 @@ class ConditionEvaluatorTests(unittest.TestCase):
         session = PackageSession.from_payload({
             'Documents': [{'$$Id': 'Calculation Details', 'Condition': condition}], 'Fields': [],
         })
+        session.bare_paths_require_match = False
         session.clauses = [{'name': 'CalcDetails_OptIn', 'expression': optin}]
         session.map_data(payload, 'synthetic-bill.json')
         self.assertTrue(session.documents[0]['triggered'])
@@ -85,18 +142,18 @@ class ConditionEvaluatorTests(unittest.TestCase):
         self.assertIn("Add 'empty false'", ' '.join(gate['details']))
         self.assertIn('empty result can pass', ' '.join(gate['details']))
         warnings = []
-        self.assertTrue(ConditionEvaluator()._evaluate_document_condition(condition, payload, warnings=warnings))
+        self.assertTrue(ConditionEvaluator(bare_paths_require_match=False)._evaluate_document_condition(condition, payload, warnings=warnings))
         self.assertIn('result is empty', warnings[0])
-        self.assertFalse(ConditionEvaluator()._evaluate_document_condition(
+        self.assertFalse(ConditionEvaluator(bare_paths_require_match=False)._evaluate_document_condition(
             condition, payload, comms_compatible=False))
-        self.assertFalse(ConditionEvaluator()._evaluate_document_condition(f'!({optin})', payload))
-        self.assertEqual([], ConditionEvaluator()._evaluate_condition_operand(payload, optin))
+        self.assertFalse(ConditionEvaluator(bare_paths_require_match=False)._evaluate_document_condition(f'!({optin})', payload))
+        self.assertEqual([], ConditionEvaluator(bare_paths_require_match=False)._evaluate_condition_operand(payload, optin))
         fixed = condition.replace(optin, optin + ' empty false', 1)
-        self.assertFalse(ConditionEvaluator()._evaluate_document_condition(fixed, payload))
+        self.assertFalse(ConditionEvaluator(bare_paths_require_match=False)._evaluate_document_condition(fixed, payload))
         payload['billPrint']['billDetails']['cmElements']['accountChars'].append(
             {'acctCharacteristicType': 'CM-RSEXP', 'acctCharacteristicValue': 'Y'})
-        self.assertTrue(ConditionEvaluator()._evaluate_document_condition(fixed, payload))
-        self.assertFalse(ConditionEvaluator()._evaluate_document_condition(f'!({optin})', payload))
+        self.assertTrue(ConditionEvaluator(bare_paths_require_match=False)._evaluate_document_condition(fixed, payload))
+        self.assertFalse(ConditionEvaluator(bare_paths_require_match=False)._evaluate_document_condition(f'!({optin})', payload))
 
     def test_misplaced_root_marker_cannot_trigger_content_with_iterator_rows(self):
         path = '$.billPrint.$.billPrint.billDetails.cmElements.consumptionRemarks'

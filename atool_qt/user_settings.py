@@ -323,6 +323,13 @@ class SettingsDialog(QDialog):
             'Check relative and recursive paths used with length() before saving, updating shared packages, or publishing. '
             'Off by default while the restriction is being clarified.')
         advanced = self.add_tab('Advanced')
+        self.add_control(advanced, 'occs', 'bare_paths_require_match',
+                         'Treat bare path clauses as empty false', bool)
+        self.controls[('occs', 'bare_paths_require_match')].setToolTip(
+            'Require at least one matching value for bare JSONPath clauses when evaluating locally. '
+            'Applies to document triggers, layouts, content, clause details, favorites, Data Manager conditions, '
+            'and Resolve. Explicit comparisons and empty checks are unchanged. '
+            'Does not rewrite package conditions or change Comms output. On by default.')
         self.add_control(advanced, 'occs', 'check_jsonpath_selectors', 'Recommend [0:] versus [*] in JSONPaths', bool)
         self.controls[('occs', 'check_jsonpath_selectors')].setToolTip(
             'Turn off to disable array-slice versus wildcard recommendations in Activity, '
@@ -574,6 +581,10 @@ class SettingsActions:
         logger.setLevel(logging.DEBUG if self.comms.settings.section('diagnostics').get('debug_logging') else logging.INFO)
         if hasattr(self, 'content'):
             self.content.apply_settings(self.comms.settings)
+        require_match = self.comms.settings.get('bare_paths_require_match', True) is True
+        self.data.bare_paths_require_match = require_match
+        if self.session is not None and self.session.bare_paths_require_match != require_match:
+            self.set_session(self.session, preserve_selection=True)
         if self.session is not None:
             self.refresh_favorites()
         if hasattr(self, 'validation_messages'):
