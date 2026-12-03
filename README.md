@@ -545,6 +545,38 @@ a lavender background and purple outline; PASS/mapped values are blue and
 FAIL/unmapped values are red. An asterisk marks changed items. Field Manager
 supports multi-field copy/paste with Cmd/Ctrl+C and Cmd/Ctrl+V.
 
+### Find Field Usage
+
+Choose **Find Field Usage** in Field Manager's toolbar or context menu. A single
+selected field supplies the initial name; you can also enter any field name.
+The dialog uses the **Comms Cache Folder** from User Settings, with a folder
+override and browse button.
+
+- **Use Latest Version** is checked by default. It uses the highest cached version
+  identifier of each resource (1.10 follows 1.9) for both matches and dependency
+  tracing, regardless of Active status or effective date. Uncheck it to include
+  historical versions. Unversioned layouts remain included.
+- **Find Usage** scans the existing cache without contacting Comms.
+- **Refresh Cache and Find** downloads packages and their Assembly Templates,
+  documents, layouts and content blobs using the configured Comms connection,
+  then scans the refreshed cache. Downloads are staged before replacement;
+  failed or incomplete downloads preserve the previous cache. Other resource
+  folders are retained.
+- **Matches** shows declarations, mappings, output references, conditions and
+  iteration references with resource/version, source location and full evidence.
+- **Potential Impact** lists referenced resources and their affected parents,
+  including nested content dependencies. **Full Report** includes relationship
+  evidence, coverage warnings and cache refresh/environment details. Copy or save
+  the report as Markdown.
+
+This requires an OCCS CLI build with `field-usage` support. It inspects the **latest cached version** by default, with an option to include
+all historical versions, and reports potential static
+impact rather than effective-date or runtime reachability. Expressions are
+matched conservatively by field name or AT mapping path. Missing cache evidence
+is flagged; zero matches does not prove a field is unused. Unsaved ATool edits
+are not included. Refresh after changes in Comms before making change decisions.
+
+
 Right-click a manager row for actions on that item, or right-click inside a
 multi-selection to keep the selection. Right-click empty grid space for manager
 actions without targeting a previous row. Use Control-click on macOS, or the

@@ -6,6 +6,8 @@ from .data_queries import DataQueries
 
 class ManagerControlActions:
     def install_manager_controls(self):
+        self.field_usage_action = self.action('Find Field Usage', self.find_field_usage)
+        self.fields.authoring_toolbar.addAction(self.field_usage_action)
         toolbar = self.documents.authoring_toolbar
         self.document_view_action = self.action('Hierarchy View', self.toggle_document_view)
         self.document_model_action = self.action('Model', lambda: self.document_model(open_after=True,
@@ -29,7 +31,7 @@ class ManagerControlActions:
                     action.setIconText(mapping[action.text()])
         self.documents.authoring_toolbar.reorder(['Hierarchy View', 'Model', 'Resolve…', 'Map', 'Add', 'Remove', 'Apply'])
         self.layouts.authoring_toolbar.reorder(['Add Layout', 'Add Content', 'Up', 'Down', 'Add Iteration', 'Add Field', 'Remove', 'Copy', 'Paste', 'Apply', 'Browse Path', 'Evaluate Condition'])
-        self.fields.authoring_toolbar.reorder(['Add', 'Remove', 'Copy', 'Paste', 'Apply', 'Browse Path'])
+        self.fields.authoring_toolbar.reorder(['Add', 'Remove', 'Copy', 'Paste', 'Apply', 'Browse Path', 'Find Field Usage'])
         for action in self.clauses.authoring_toolbar.actions():
             if action.text() in {'Find Usage', 'Find Raw', 'Update Triggers'}:
                 action.setIconText(action.text() + '...')
@@ -40,6 +42,14 @@ class ManagerControlActions:
         self.layouts.tree.itemSelectionChanged.connect(self.update_manager_controls)
         self.clauses.tree.currentItemChanged.connect(self.update_manager_controls)
         self.clauses.clause_picker.currentTextChanged.connect(self.update_manager_controls)
+
+    def find_field_usage(self):
+        from .field_usage import FieldUsageDialog
+        selected = self.selected_fields()
+        dialog = FieldUsageDialog(self, selected[0]['name'] if len(selected) == 1 else '')
+        self.field_usage_dialogs = [item for item in getattr(self, 'field_usage_dialogs', []) if item.isVisible()]
+        self.field_usage_dialogs.append(dialog)
+        dialog.show()
 
     def toggle_document_view(self):
         self.documents.set_hierarchy(not self.documents.hierarchy)

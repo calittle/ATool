@@ -387,6 +387,7 @@ class WorkspaceContextMenus(QObject):
         w.update_manager_controls()
         records = w.selected_fields() if item else []
         if records:
+            proxy(menu, w.field_usage_action, 'Find Usage...', enabled=len(records) == 1)
             proxy(menu, toolbar_action(panel, 'Browse Path'), enabled=len(records) == 1)
             self.mapped_field_action(menu, records[0] if len(records) == 1 else None)
             proxy(menu, w.field_copy_action, 'Copy Field Definitions')

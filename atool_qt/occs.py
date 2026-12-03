@@ -62,7 +62,7 @@ class CommsSettings:
             if browser and '--browser-executable' not in args:
                 args += ['--browser-executable', str(Path(browser).expanduser())]
         alias = str(self.get('session_alias', '') or '').strip()
-        if args and alias and '--session' not in args and args[0] in {'package', 'content', 'compare', 'preview', 'convertxml', 'list-configs', 'list-emails', 'list-email-routes', 'create-config'}:
+        if args and alias and '--session' not in args and args[0] in {'field-usage', 'package', 'content', 'compare', 'preview', 'convertxml', 'list-configs', 'list-emails', 'list-email-routes', 'create-config'}:
             args = [args[0], '--session', alias, *args[1:]]
         runtime = bundled_runtime()
         node = str(runtime / 'node' / ('node.exe' if os.name == 'nt' else 'node')) if runtime else 'node'

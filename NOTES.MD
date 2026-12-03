@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Default Find Field Usage to Use Latest Version, with a checkbox to include
+  historical versions when needed. Apply the version scope to direct references
+  and dependency tracing; choose the highest cached identifier per resource.
+
 - Add Data → Identify Files for mixed JSON filesets without requiring an open
   package. Add Profile configures a package, downloaded AT, recognition rules
   and naming identifiers in a generic form; several profiles can share a package.
@@ -11,6 +15,13 @@
   filenames, review ambiguous classifications, and resolve collisions with time
   or content suffixes before applying. Archive identical duplicates, preserve
   file contents and modification times, and record recovery paths in a manifest.
+- Add Find Field Usage to Field Manager's toolbar and context menu. Inspect
+  references across cached ATs, documents, layouts and contents, view source
+  evidence and potential parent-resource impact, and copy or save a Markdown
+  report. Choose the latest cached versions or all history; unsaved edits are excluded.
+- Add Refresh Cache and Find using the configured Comms connection. Stage the
+  four resource categories before replacement and preserve the prior snapshot
+  when downloads fail or are incomplete. Requires OCCS CLI field-usage support.
 
 ## v2.7.3
 
