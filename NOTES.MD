@@ -1,27 +1,35 @@
 # ATool Release Notes
 
-## Unreleased
+## v2.8.0
 
-- Default Find Field Usage to Use Latest Version, with a checkbox to include
-  historical versions when needed. Apply the version scope to direct references
-  and dependency tracing; choose the highest cached identifier per resource.
+Changes since the published v2.7.3 release (`b3045cd`).
 
-- Add Data → Identify Files for mixed JSON filesets without requiring an open
-  package. Add Profile configures a package, downloaded AT, recognition rules
-  and naming identifiers in a generic form; several profiles can share a package.
-  Existing profiles are preserved. Profiles evaluate the selected AT's scenario
-  clauses. Browse / Locate AT starts in the
-  configured Comms Cache Folder. Preview and edit tariff/scenario/language
-  filenames, review ambiguous classifications, and resolve collisions with time
-  or content suffixes before applying. Archive identical duplicates, preserve
-  file contents and modification times, and record recovery paths in a manifest.
-- Add Find Field Usage to Field Manager's toolbar and context menu. Inspect
-  references across cached ATs, documents, layouts and contents, view source
-  evidence and potential parent-resource impact, and copy or save a Markdown
-  report. Choose the latest cached versions or all history; unsaved edits are excluded.
-- Add Refresh Cache and Find using the configured Comms connection. Stage the
-  four resource categories before replacement and preserve the prior snapshot
-  when downloads fail or are incomplete. Requires OCCS CLI field-usage support.
+- Add Find Field Usage to Field Manager's toolbar and **Find Usage...** to a
+  selected field's right-click menu. Inspect declarations, mappings, output,
+  conditions and iteration references across cached ATs, documents, layouts and
+  contents. Show source/version evidence and potential parent-resource impact
+  through nested content dependencies; copy or save the report as Markdown.
+- Default field usage to **Use Latest Version**. Restrict both matches and
+  dependency tracing to each resource's highest cached version identifier
+  (1.10 follows 1.9), independently of Active status and effective date. Uncheck
+  it to include historical versions. Report scope and missing-cache evidence
+  explicitly; unsaved ATool edits are excluded.
+- Add **Refresh Cache and Find** using the configured Comms connection. Stage
+  packages/ATs, documents, layouts and contents before replacing those cache
+  folders. Incomplete or failed downloads preserve the previous snapshot;
+  unrelated cached resource folders are retained.
+- Add **Data → Identify Files...** for mixed JSON filesets without requiring an
+  open package. Configure package profiles with downloaded ATs, recognition rules
+  and naming identifiers, then preview and edit tariff/scenario/language names.
+  Review ambiguous classifications and filename collisions before applying.
+  Archive identical duplicates, retain file contents and modification times,
+  and record recovery paths in a manifest. Multiple profiles can share a package.
+- Bundle OCCS CLI v1.5.0 (`812a068`), replacing v1.4.4 (`65c8206`). The new CLI
+  supplies field usage reports, latest-version filtering and staged cache refresh.
+  Its scanner recognizes encoded Comms tags and nested rich-text data expressions.
+  XML conversion now prefers the selected saved session's credentials over
+  environment defaults, so unrelated
+  or invalid encrypted environment credentials cannot override a usable session.
 
 ## v2.7.3
 

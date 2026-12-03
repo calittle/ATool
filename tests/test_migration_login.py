@@ -497,6 +497,9 @@ await import(BRIDGE_URL);
             self.skipTest('A local OCCS CLI installation is needed for the compatibility check')
         for actual in available:
             with self.subTest(cli=str(actual)):
+                # Each installed CLI gets the same isolated starting session,
+                # even if an earlier compatibility assertion fails.
+                self.session.write_bytes(self.original_session)
                 mock=self.root/'mock-http.mjs'
                 mock.write_text('import axios from '+json.dumps((actual/'node_modules'/'axios'/'index.js').as_uri())+''';
         axios.defaults.adapter=async config=>{
@@ -542,8 +545,10 @@ await import(BRIDGE_URL);
                 self.assertEqual(self.original_session,self.session.read_bytes())
                 for secret in ('temporary-secret','REAL_CONVERSION_TOKEN'):
                     self.assertNotIn(secret,results[0].stdout+results[0].stderr)
-                # Reproduce the old path: config listing succeeds using its saved
-                # token, while fresh XML authentication selects stale env credentials.
+                # Older CLIs reproduce the stale-env credential failure. CLI
+                # 1.5.0 fixes it by preferring the explicitly selected session.
+                # Verify each installed version's expected behavior while keeping
+                # the bridge checks below compatible with both generations.
                 original=self.session.read_bytes()
                 native=json.loads(self.session.read_text())
                 native['sessions']['customer.region/non-prod'].update(
@@ -558,9 +563,15 @@ await import(BRIDGE_URL);
                          f"await convertXmlCommand({json.dumps(options)});")
                 reproduced=subprocess.run(['node','--input-type=module','-e',wrapper],text=True,capture_output=True,
                                           env=dict(os.environ,**environment),timeout=15)
-                self.assertNotEqual(0,reproduced.returncode)
+                cli_version=json.loads((actual/'package.json').read_text())['version']
+                version=tuple(int(part) for part in cli_version.split('-',1)[0].split('.')[:3])
                 self.assertIn('CONFIG_LIST_SUCCEEDED',reproduced.stdout)
-                self.assertIn('401',reproduced.stderr)
+                if version >= (1,5,0):
+                    self.assertEqual(0,reproduced.returncode,reproduced.stdout+reproduced.stderr)
+                    self.assertEqual('one',json.loads(output.read_text())['customRoot']['billId'])
+                else:
+                    self.assertNotEqual(0,reproduced.returncode)
+                    self.assertIn('401',reproduced.stderr)
                 # The corrected path imports the encrypted legacy password and
                 # supplies it explicitly, so those same env values cannot replace it.
                 for deny_converter in (False,True):
