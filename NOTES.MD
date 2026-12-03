@@ -1,5 +1,17 @@
 # ATool Release Notes
 
+## Unreleased
+
+- Add Data → Identify Files for mixed JSON filesets without requiring an open
+  package. Add Profile configures a package, downloaded AT, recognition rules
+  and naming identifiers in a generic form; several profiles can share a package.
+  Existing profiles are preserved. Profiles evaluate the selected AT's scenario
+  clauses. Browse / Locate AT starts in the
+  configured Comms Cache Folder. Preview and edit tariff/scenario/language
+  filenames, review ambiguous classifications, and resolve collisions with time
+  or content suffixes before applying. Archive identical duplicates, preserve
+  file contents and modification times, and record recovery paths in a manifest.
+
 ## v2.7.3
 
 Changes since the published v2.7.2 release (source snapshot `3517843`).

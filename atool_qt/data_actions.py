@@ -592,13 +592,14 @@ class ResolveDialog(QDialog):
 class DataMenuActions:
     def install_data_actions(self, menu):
         self.local_jobs = []
+        self.identify_action = self.action('Identify Files…', self.identify_files)
         self.convert_action = self.action('Convert…', self.convert_xml)
         self.convert_map_action = self.action('Convert and Map…', lambda: self.convert_xml(map_after=True), 'Ctrl+Shift+M')
         self.generate_action = self.action('Generate Sample…', self.generate_sample)
         self.resolve_action = self.action('Resolve…', self.resolve_layout)
         menu.addActions([self.convert_action, self.convert_map_action])
         menu.addSeparator()
-        menu.addActions([self.generate_action, self.resolve_action])
+        menu.addActions([self.generate_action, self.resolve_action, self.identify_action])
         self.documents.selected.connect(self.update_data_actions)
         self.comms.changed.connect(self.update_data_actions)
 
@@ -608,6 +609,15 @@ class DataMenuActions:
         self.convert_map_action.setEnabled(available)
         self.generate_action.setEnabled(available and bool(record and record.get('in_at')))
         self.resolve_action.setEnabled(available and self.session.mapped and bool(record and record.get('in_at')))
+
+    def identify_files(self):
+        from .file_identifier_dialog import FileIdentifierDialog
+        if getattr(self, 'identifier_dialog', None) and self.identifier_dialog.isVisible():
+            self.identifier_dialog.raise_()
+            self.identifier_dialog.activateWindow()
+            return
+        self.identifier_dialog = FileIdentifierDialog(self)
+        self.identifier_dialog.show()
 
     def convert_xml(self, *, map_after=False):
         dialog = XmlConversionDialog(self, map_after)

@@ -1162,6 +1162,53 @@ On save, ATool:
 - Optional debug logging can be enabled in user settings.
 - User Settings can route XML conversion through a selected local XSD instead of the OCCS XML conversion API. Enable **Use local XSD for XML conversion** and choose the XSD file; the setting is used by both Convert XML and Convert and Map.
 
+## Identify and Rename Input Files
+
+Choose **Data → Identify Files…** with or without an open package. Select JSON
+files or a folder (the folder picker scans its immediate JSON files), then open
+**Package Profiles… → Add Profile…**. Each profile has its own name, package,
+downloaded AT, recognition condition, and tariff/language/date identifiers. New
+profiles start blank rather than assuming a bill or statement structure. Several
+profiles can use the same package if their recognition conditions distinguish
+their input files. Every input is checked against every configured profile; zero
+or multiple matches are flagged and cannot be renamed. Existing profiles remain
+available and can be changed with **Edit Profile…**.
+
+Use **Browse / Locate AT…** to select a downloaded AT
+(Assembly Template) JSON containing its clause library. The file picker starts in
+**Comms Cache Folder** from User Settings when configured; otherwise it starts
+beside the profile's selected AT, or in ATool's local package folder. Identification
+uses that AT's positive `Scn_*` clauses and their dependencies, never the open
+package or its unsaved edits. Selecting an AT fills in its package name; the
+profile name can be different. The form also supports fixed tariff/scenario
+labels, a scenario clause prefix, multiple-tariff policy, and optional E-FIT data
+handling. A profile with a fixed scenario does not require an AT.
+**Naming Rules…** edits the full profile, including scenario/language aliases.
+Profiles are remembered in local Qt settings.
+
+Click **Scan / Preview** to see detected packages, tariffs, scenarios, languages,
+and proposed names. Select a row to inspect matching clauses, notes, rule-source
+hash and date source. Names follow `<Tariff>_<Scenario(s)>_<Language>_DDMMYY.json`.
+Repeated tariffs are collapsed; E-FIT data is included as a scenario even when the
+stricter FIT clause does not match. Multiple base tariffs and unmatched scenarios
+require review and start unchecked. Double-click a proposed filename to edit it,
+then check reviewed rows to include them. Ambiguous package matches and evaluation
+errors require profile/data corrections and another scan.
+
+Dates default to file modification time in the computer's local timezone. A
+configured generation timestamp uses its recorded date and time. Collisions gain
+`_HHMMSS`, then a short content hash if needed. Identical bytes can be reduced to
+one active file by moving extra copies into hidden `.atool-identify-*` backup
+folders; disable that option to keep every copy. **Save Preview…** exports the
+complete identification evidence before changes.
+
+**Apply Selected Renames** confirms the selected operations, rechecks source
+contents and modification times, and refuses existing or repeated destinations.
+The operation preserves contents and modification times and writes a recovery
+manifest with original/destination paths. Duplicates remain in the backup folders;
+failed runs attempt to roll back completed moves and record any recovery errors.
+No Comms login or server changes are required.
+
 ## Inspect a Cached Layout Resolution
 
 With a package open, a data file mapped, and a document selected, choose
