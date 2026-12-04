@@ -74,15 +74,22 @@ class SharedFolderActions:
             "onedrive_running": self._onedrive_process_running() if one_drive_root else None,
         }
 
-    def require_shared_sync(self, action):
+    def shared_sync_issue(self, action):
         state = self._shared_folder_sync_state()
         if state['one_drive_root'] and state['onedrive_running'] is True:
-            return True
+            return '', True
         if state['one_drive_root'] and state['onedrive_running'] is False:
-            QMessageBox.critical(self, 'Shared Folder Sync', f'OneDrive is not running. Start OneDrive and wait for it to become healthy before you {action}.')
+            return f'OneDrive is not running. Start OneDrive and wait for it to become healthy before you {action}.', False
+        return (f"ATool cannot confirm that {state['workspace']} is syncing through OneDrive.\n\n"
+                f"{action.capitalize()} may not be visible to other users. Continue anyway?", True)
+
+    def require_shared_sync(self, action):
+        message, can_continue = self.shared_sync_issue(action)
+        if not can_continue:
+            QMessageBox.critical(self, 'Shared Folder Sync', message)
             return False
-        return QMessageBox.question(self, 'Shared Folder Sync Not Confirmed',
-            f"ATool cannot confirm that {state['workspace']} is syncing through OneDrive.\n\n{action.capitalize()} may not be visible to other users. Continue anyway?") == QMessageBox.StandardButton.Yes
+        return not message or QMessageBox.question(self, 'Shared Folder Sync Not Confirmed',
+                                                   message) == QMessageBox.StandardButton.Yes
 
     def check_shared_sync(self):
         state = self._shared_folder_sync_state()

@@ -13,10 +13,11 @@ from .grids import configure_grid
 from PySide6.QtCore import QDate, QTime, Qt
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (QComboBox, QDateEdit, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout,
-    QLabel, QLineEdit, QMessageBox, QPushButton, QSpinBox, QTimeEdit, QTreeWidget, QTreeWidgetItem, QVBoxLayout)
+    QLabel, QLineEdit, QMessageBox, QPushButton, QSpinBox, QTimeEdit, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 from .storage import write_files
 from .comms_login import login_args, saved_login_targets
-from .migration_login import MigrationLoginDialog
+from .migration_login import MigrationLoginForm
+from .workflow_dialog import WorkflowDialog, workflow_label
 
 
 def normalize_configs(value):
@@ -203,15 +204,18 @@ class LockoutsDialog(QDialog):
             self.mutate(lambda payload: payload.__setitem__('lockout_windows', [row for row in payload['lockout_windows'] if row != value]), 'remove this shared Config lockout')
 
 
-class ConfigPicker(QDialog):
+class ConfigPicker(WorkflowDialog):
     def __init__(self, workspace, configs, mode, session_alias):
         super().__init__(workspace)
         self.workspace, self.configs, self.mode, self.session_alias = workspace, configs, mode, session_alias
         self.setWindowTitle({'set': 'Set Active Config', 'list': 'Open Configurations', 'close': 'Close Config'}[mode])
+        if mode == 'close':
+            self.setWindowModality(Qt.WindowModality.WindowModal)
         self.resize(1050 if mode == 'list' else 660, 480 if mode == 'list' else 240)
-        layout = QVBoxLayout(self)
-        self.status = QLabel(f'Session: {session_alias or "OCCS default session"}')
-        self.status.setWordWrap(True)
+        self.selection_page = QWidget()
+        layout = QVBoxLayout(self.selection_page)
+        self.session_label = session_alias or 'OCCS default session'
+        self.status = workflow_label(f'Session: {self.session_label}')
         layout.addWidget(self.status)
         if mode == 'list':
             self.search = QLineEdit()
@@ -227,13 +231,6 @@ class ConfigPicker(QDialog):
         else:
             self.picker = QComboBox()
             self.picker.setEditable(mode == 'close')
-            for config in configs:
-                self.picker.addItem(config_label(config), config)
-            last = str(workspace.comms.settings.get('last_config_id') or '').casefold()
-            for index, config in enumerate(configs):
-                if last and last in {config[key].casefold() for key in ('id', 'shortName', 'name')}:
-                    self.picker.setCurrentIndex(index)
-                    break
             layout.addWidget(self.picker)
         row = QHBoxLayout()
         row.addStretch()
@@ -253,10 +250,26 @@ class ConfigPicker(QDialog):
             cancel.clicked.connect(self.close)
             row.addWidget(cancel)
         layout.addLayout(row)
-        if mode == 'list':
+        self.show_page(self.selection_page)
+        self.set_configs(configs)
+        if mode == 'close':
+            self.submit_button.setDefault(True)
+            self.picker.setFocus()
+
+    def set_configs(self, configs):
+        self.configs = configs
+        if self.mode == 'list':
             self.populate()
-        else:
-            self.submit_button.setEnabled(bool(configs) or mode == 'close')
+            return
+        self.picker.clear()
+        for config in configs:
+            self.picker.addItem(config_label(config), config)
+        last = str(self.workspace.comms.settings.get('last_config_id') or '').casefold()
+        for index, config in enumerate(configs):
+            if last and last in {config[key].casefold() for key in ('id', 'shortName', 'name')}:
+                self.picker.setCurrentIndex(index)
+                break
+        self.submit_button.setEnabled(bool(configs) or self.mode == 'close')
 
     def current(self):
         if self.mode == 'list':
@@ -332,48 +345,85 @@ class ConfigPicker(QDialog):
         # the configurations list uses its numeric id.
         identity = (config['id'] if self.mode == 'list' else config['shortName'] or config['id']) if config else self.picker.currentText().strip()
         name = config_label(config) if config else identity
-        if identity and self.workspace.close_config(self.session_alias, identity, name, protection_id=config['id'] if config else identity):
-            self.accept()
+        if not identity:
+            self.status.setText('Enter a configuration short name or ID.')
+            return
+        protection_id = config['id'] if config else identity
+        message = self.workspace.config_lifecycle_error(protection_id, name)
+        if message:
+            self.status.setText(message)
+            return
+        self.prompt(f'Close {name or identity} in {self.session_label}?',
+                    [('Back', lambda: self.show_page(self.selection_page)),
+                     ('Close Configuration', lambda: self.workspace.close_config(
+                         self.session_alias, identity, name, protection_id=protection_id, host=self))],
+                    keep_previous=True, default=1)
 
 
-class CreateConfigDialog(QDialog):
+class CreateConfigDialog(WorkflowDialog):
     def __init__(self, workspace):
         super().__init__(workspace)
         self.workspace = workspace
+        self.session_alias = workspace.comms.settings.get('session_alias') or ''
+        self.session_label = self.session_alias or 'OCCS default session'
+        self.setWindowModality(Qt.WindowModality.WindowModal)
         self.setWindowTitle('Create Config')
         self.resize(640, 280)
-        layout = QVBoxLayout(self)
-        layout.addWidget(QLabel('Session: ' + (workspace.comms.settings.get('session_alias') or 'OCCS default session')))
-        form = QFormLayout()
+        self.form = QWidget()
+        layout = QVBoxLayout(self.form)
+        layout.addWidget(workflow_label('Session: ' + self.session_label))
+        fields = QFormLayout()
         self.short_name, self.name, self.description = QLineEdit(), QLineEdit(), QLineEdit()
         for title, widget in [('Short name', self.short_name), ('Name', self.name), ('Description', self.description)]:
-            form.addRow(title, widget)
-        layout.addLayout(form)
-        self.status = QLabel()
+            fields.addRow(title, widget)
+        layout.addLayout(fields)
+        self.status = workflow_label('')
         layout.addWidget(self.status)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
-        buttons.button(QDialogButtonBox.StandardButton.Save).setText('Create')
+        create = buttons.button(QDialogButtonBox.StandardButton.Save)
+        create.setText('Review')
+        create.setDefault(True)
         buttons.accepted.connect(self.submit)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
+        self.show_page(self.form)
+        self.short_name.setFocus()
+
+    def edit(self):
+        self.show_page(self.form)
+        self.short_name.setFocus()
 
     def submit(self):
         short = self.short_name.text().strip()
         if not short:
             self.status.setText('A Config short name is required.')
             return
-        alias = self.workspace.comms.settings.get('session_alias') or 'OCCS default session'
-        if QMessageBox.question(self, 'Confirm Create Config', f'Create open configuration in {alias}?\n\n{short}') != QMessageBox.StandardButton.Yes:
+        self.status.clear()
+        name = self.name.text().strip() or short
+        description = self.description.text().strip()
+        self.prompt(f'Create an open configuration in {self.session_label}?\n\nShort name: {short}\nName: {name}'
+                    + (f'\nDescription: {description}' if description else ''),
+                    [('Back', self.edit), ('Create Config', lambda: self.create(short, name, description))],
+                    keep_previous=True, default=1)
+
+    def create(self, short, name, description):
+        if self.session_alias != (self.workspace.comms.settings.get('session_alias') or ''):
+            self.edit()
+            self.status.setText('The Comms session changed. Reopen Create Config to use the new session.')
             return
-        args = ['create-config', '--short-name', short, '--name', self.name.text().strip() or short,
-                '--desc', self.description.text().strip(), '--timeout', str(self.workspace.comms.settings.timeout_ms)]
+        args = ['create-config', '--short-name', short, '--name', name,
+                '--desc', description, '--timeout', str(self.workspace.comms.settings.timeout_ms)]
+
         def complete(result):
             config = result.value.get('config')
             if not isinstance(config, dict) or not (config.get('id') or config.get('shortName')):
                 raise ValueError('Comms did not return the created configuration identity.')
-            self.workspace.set_active_config(config)
-        self.workspace.run_comms_operation('Create Config', args, complete, require_json=True)
-        self.accept()
+            if self.workspace.set_active_config(config, on_error=lambda message: self.show_result(
+                    f'{short} was created in {self.session_label}. Could not set it active.\n\n{message}')):
+                self.show_result(f'{short} was created in {self.session_label} and is now the active configuration.')
+
+        self.workspace.run_comms_operation('Creating configuration', args, complete, require_json=True, host=self,
+                                           cancel_message='Create canceled. Check Comms to see whether the configuration was created.')
 
 
 class ConfigurationActions:
@@ -411,17 +461,18 @@ class ConfigurationActions:
         except (ValueError, OSError):
             self.config_actions['Lock'].setText('Lock')
 
-    def set_active_config(self, config):
+    def set_active_config(self, config, *, on_error=None):
+        report = on_error or (lambda message: self.report_error('Set Config', message))
         identity = str(config.get('id') or config.get('shortName') or '').strip()
         if not identity:
-            self.report_error('Set Config', 'The selected Config has no usable identifier.')
+            report('The selected Config has no usable identifier.')
             return False
         payload = copy.deepcopy(self.comms.settings.payload)
         payload.setdefault('occs', {}).update(last_config_id=identity, last_config_protection_id=identity, active_config_label=config_label(config))
         try:
             self.comms.settings.save(payload)
         except (ValueError, OSError) as error:
-            self.report_error('Set Config', str(error))
+            report(str(error))
             return False
         self.update_config_actions()
         self.statusBar().showMessage('Active Config set to ' + config_label(config), 5000)
@@ -435,23 +486,36 @@ class ConfigurationActions:
         args = ['list-configs', '--timeout', str(self.comms.settings.timeout_ms)]
         if alias:
             args += ['--session', alias]
+        dialog = None
+        if mode == 'close':
+            dialog = ConfigPicker(self, [], mode, alias)
+            self.config_dialog = dialog
+            dialog.show()
+
         def complete(result):
             configs = normalize_configs(result.value)
             if mode in ('set', 'close'):
                 try:
                     configs = filtered_configs(configs, self.comms.settings.get('config_id_filter') or '')
                 except re.error as error:
-                    self.report_error('Configuration Filter', str(error))
+                    message = f'Configuration filter is invalid. {error}'
+                    if dialog is None:
+                        self.report_error('Configuration Filter', message)
+                    else:
+                        dialog.status.setText(message)
                     configs = filtered_configs(configs)
-            dialog = ConfigPicker(self, configs, mode, alias)
-            self.config_dialog = dialog
-            dialog.show()
-        def failed(message):
-            if mode == 'close' and QMessageBox.question(self, 'Close Config',
-                    f'Could not load open configurations from {alias}.\n\n{message}\n\nContinue with manual configuration entry?') == QMessageBox.StandardButton.Yes:
-                self.config_dialog = ConfigPicker(self, [], mode, alias)
+            if dialog is not None:
+                dialog.set_configs(configs)
+            else:
+                self.config_dialog = ConfigPicker(self, configs, mode, alias)
                 self.config_dialog.show()
-        return self.run_comms_operation('Load Configurations', args, complete, require_json=True, on_failure=failed)
+
+        def failed(message):
+            dialog.status.setText(f'Could not load open configurations from {dialog.session_label}. '
+                                  f'Enter a short name or ID to continue.\n\n{message}')
+
+        return self.run_comms_operation('Load Configurations', args, complete, require_json=True,
+                                        on_failure=failed if dialog else None, host=dialog)
 
     def toggle_active_config_lock(self):
         self.toggle_config_lock(self.comms.settings.get('last_config_id') or '', self.comms.settings.get('active_config_label') or '')
@@ -484,58 +548,104 @@ class ConfigurationActions:
         self.create_config_dialog = CreateConfigDialog(self)
         self.create_config_dialog.show()
 
-    def config_lifecycle_allowed(self, identity, name=''):
+    def config_lifecycle_error(self, identity, name=''):
         try:
-            message = self.lockouts().message(identity, name)
+            return self.lockouts().message(identity, name)
         except (ValueError, OSError) as error:
-            message = str(error)
+            return str(error)
+
+    def config_lifecycle_allowed(self, identity, name=''):
+        message = self.config_lifecycle_error(identity, name)
         if message:
             self.report_error('Config Protected', message)
             return False
         return True
 
-    def close_config(self, alias, identity, name='', *, protection_id=None):
-        if not self.config_lifecycle_allowed(protection_id or identity, name):
-            return False
-        if QMessageBox.question(self, 'Confirm Close Config', f'Close configuration in {alias or "OCCS default session"}?\n\n{name or identity}') != QMessageBox.StandardButton.Yes:
+    def close_config(self, alias, identity, name='', *, protection_id=None, host):
+        protection_id = protection_id or identity
+        message = self.config_lifecycle_error(protection_id, name)
+        if message:
+            host.show_result(message)
             return False
         payload = copy.deepcopy(self.comms.settings.payload)
         payload.setdefault('occs', {})['last_config_id'] = identity
-        payload['occs']['last_config_protection_id'] = protection_id or identity
+        payload['occs']['last_config_protection_id'] = protection_id
         try:
             self.comms.settings.save(payload)
         except (ValueError, OSError) as error:
-            self.report_error('Close Config', str(error))
+            host.show_result(str(error))
             return False
         args = ['close-config'] + (['--session', alias] if alias else []) + ['--config-id', identity]
+
         def complete(result):
-            if QMessageBox.question(self, 'Close Config', f'{name or "Configuration"} closed.\n\nMigrate now?') == QMessageBox.StandardButton.Yes:
-                self.migrate_config(confirm=False)
-        self.run_comms_operation('Close Config', args, complete)
+            closed = f'{name or identity} closed in {alias or "the OCCS default session"}.'
+            host.prompt(closed, [('Done', host.accept),
+                        ('Review Migration', lambda: self.migrate_config(host=host, identity=protection_id,
+                                                                        closed=closed))])
+        self.run_comms_operation('Closing configuration', args, complete, host=host,
+                                 cancel_message='Close canceled. Check the configuration status in Comms.')
         return True
 
-    def migrate_config(self, *, confirm=True):
+    def migrate_config(self, *, host=None, identity=None, closed=''):
         settings = self.comms.settings
-        source, target = settings.get('config_source_session_alias', 'np'), settings.get('config_target_session_alias', 'pp')
-        identity = settings.get('last_config_protection_id') or settings.get('last_config_id') or ''
-        if not self.config_lifecycle_allowed(identity):
+        source = settings.get('config_source_session_alias', 'np')
+        target = settings.get('config_target_session_alias', 'pp')
+        if identity is None:
+            identity = settings.get('last_config_protection_id') or settings.get('last_config_id') or ''
+        if host is None:
+            host = WorkflowDialog(self)
+            host.setWindowModality(Qt.WindowModality.WindowModal)
+            host.setWindowTitle('Migrate Config')
+            host.resize(700, 390)
+            self.migrate_config_dialog = host
+        message = self.config_lifecycle_error(identity)
+        if message:
+            host.show_result(message)
+            host.show()
             return
-        dialog=MigrationLoginDialog(self,source,target,source_uses_sso='--sso' in login_args(source))
-        if dialog.exec()!=QDialog.DialogCode.Accepted:
-            return
-        credentials=dialog.credentials
-        if confirm and QMessageBox.question(self, 'Confirm Migrate Config', f'Migrate all eligible Configs?\n\nSource: {source}\nTarget: {target}') != QMessageBox.StandardButton.Yes:
-            return
-        refresh_aliases=(target,) if credentials is not None else (target,source,settings.get('session_alias'))
-        aliases = list(dict.fromkeys(alias for alias in refresh_aliases if alias))
-        def refresh(remaining):
-            if remaining:
-                return self.run_comms_operation('Refresh Comms Session ' + remaining[0], login_args(remaining[0]), lambda result: refresh(remaining[1:]))
-            if self.config_lifecycle_allowed(identity):
-                args=['migrate','--source-session',source,'--target-session',target]
-                private_options={}
+
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        if closed:
+            layout.addWidget(workflow_label(closed))
+        layout.addWidget(workflow_label('Migrate all eligible configurations?'))
+        login = MigrationLoginForm(self, source, target, source_uses_sso='--sso' in login_args(source))
+        layout.addWidget(login)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        migrate = buttons.button(QDialogButtonBox.StandardButton.Ok)
+        migrate.setText('Migrate Configs')
+        buttons.rejected.connect(host.reject)
+        layout.addStretch()
+        layout.addWidget(buttons)
+
+        def submit():
+            credentials = login.validated_credentials()
+            refresh_aliases = (target,) if credentials is not None else (target, source, settings.get('session_alias'))
+            aliases = list(dict.fromkeys(alias for alias in refresh_aliases if alias))
+
+            def refresh(remaining):
+                if remaining:
+                    self.run_comms_operation('Refreshing Comms session ' + remaining[0], login_args(remaining[0]),
+                                             lambda result: refresh(remaining[1:]), host=host)
+                    return
+                message = self.config_lifecycle_error(identity)
+                if message:
+                    host.show_result(message)
+                    return
+                args = ['migrate', '--source-session', source, '--target-session', target]
+                options = {}
                 if credentials is not None:
-                    args+=['--atool-migration-login','--timeout',str(settings.timeout_ms)]
-                    private_options={'private_input':credentials,'require_json':True}
-                self.run_comms_operation('Migrate Config',args,**private_options)
-        refresh(aliases)
+                    args += ['--atool-migration-login', '--timeout', str(settings.timeout_ms)]
+                    options = {'private_input': credentials, 'require_json': True}
+                self.run_comms_operation('Migrating configurations', args, lambda result: host.show_result(
+                    f'The migration command for {source} → {target} finished. Check Comms for configuration status.'), host=host,
+                    cancel_message='Migration canceled. Check the migration status in Comms before retrying.', **options)
+
+            refresh(aliases)
+
+        buttons.accepted.connect(login.guard(submit))
+        host.show_page(page)
+        host.resize(host.width(), max(330, layout.totalHeightForWidth(host.width())))
+        host.show()
+        migrate.setDefault(True)
+        login.migration_username.setFocus()

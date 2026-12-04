@@ -967,11 +967,11 @@ settings are copied; the destination retains its package/version identity and
 relationship IDs. Locked destinations (including your own locks) cannot receive
 a copy. The operation saves pending source edits, updates the destination in
 shared storage with the usual history and rollback protection, and keeps the
-source open. After copying, choose whether to publish the target to Comms now.
-The target uses the usual configuration selection, dry run, and publish review
-while the source stays open. Its temporary publish lock is released when the
-operation completes, is cancelled, or fails. Choose No to leave the copy in
-shared storage for publishing later.
+source open. The Copy To window advances from target selection to copy review,
+then offers **Publish to Comms…** or **Done**. Publishing continues in the same
+window through configuration selection, dry run, and review. Its temporary
+publish lock is released when the operation completes, is cancelled, or fails.
+Choose **Done** to leave the copy in shared storage for publishing later.
 
 Comms and the shared package workspace are the authoritative package sources.
 ATool may create local working copies for edit and test sessions, but these are

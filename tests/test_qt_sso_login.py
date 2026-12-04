@@ -9,8 +9,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from PySide6.QtCore import QProcess
-from PySide6.QtWidgets import QApplication, QDialog, QMainWindow
+from PySide6.QtCore import QCoreApplication, QEvent, QProcess, Qt
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QMainWindow
 
 from atool_qt.activity import ActivityLog
 from atool_qt.comms_login import CommsLoginDialog, login_args, saved_login_targets
@@ -368,22 +369,22 @@ print(json.dumps({{'ok': True, 'args': args}}))
         self.assertEqual(self.settings.get('session_alias'), 'browser')
 
     def test_canceling_sso_migration_login_stops_before_refreshing_sessions(self):
-        from atool_qt.configuration import ConfigurationActions
-        self.workspace.report_error = Mock()
+        from atool_qt.configuration import ConfigurationActions, MigrationLoginForm
         self.workspace.run_comms_operation = Mock()
-        self.workspace.config_lifecycle_allowed=Mock(return_value=True)
-        with patch('atool_qt.configuration.login_args', return_value=['login', '--sso', '--session', 'sso']), \
-                patch('atool_qt.configuration.MigrationLoginDialog') as login:
-            login.return_value.exec.return_value=QDialog.DialogCode.Rejected
-            ConfigurationActions.migrate_config(self.workspace, confirm=False)
-            self.assertTrue(login.call_args.kwargs['source_uses_sso'])
-        self.workspace.report_error.assert_not_called()
+        self.workspace.config_lifecycle_error = Mock(return_value='')
+        with patch('atool_qt.configuration.login_args', return_value=['login', '--sso', '--session', 'sso']):
+            ConfigurationActions.migrate_config(self.workspace)
+        dialog = self.workspace.migrate_config_dialog
+        self.assertTrue(dialog.page.findChild(MigrationLoginForm).source_uses_sso)
+        dialog.reject()
+        dialog.deleteLater()
+        QCoreApplication.sendPostedEvents(dialog, QEvent.Type.DeferredDelete)
         self.workspace.run_comms_operation.assert_not_called()
 
     def test_config_migration_uses_separate_login_and_refreshes_target_only(self):
-        from atool_qt.configuration import ConfigurationActions
+        from atool_qt.configuration import ConfigurationActions, MigrationLoginForm
         self.settings.payload['occs'].update(config_source_session_alias='sso',config_target_session_alias='pp')
-        self.workspace.config_lifecycle_allowed=Mock(return_value=True)
+        self.workspace.config_lifecycle_error = Mock(return_value='')
         calls=[]
         def run(title,args,callback=None,**options):
             calls.append((args,options))
@@ -391,17 +392,27 @@ print(json.dumps({{'ok': True, 'args': args}}))
                 callback(None)
         self.workspace.run_comms_operation=run
         credentials={'username':'migration-user','password':'temporary-secret','remember':True}
-        with patch('atool_qt.configuration.login_args',side_effect=lambda alias:['login','--sso','--session',alias]), \
-                patch('atool_qt.configuration.MigrationLoginDialog') as login:
-            login.return_value.exec.return_value=QDialog.DialogCode.Accepted
-            login.return_value.credentials=credentials
-            ConfigurationActions.migrate_config(self.workspace,confirm=False)
+        with patch('atool_qt.configuration.login_args',side_effect=lambda alias:['login','--sso','--session',alias]):
+            ConfigurationActions.migrate_config(self.workspace)
+            dialog = self.workspace.migrate_config_dialog
+            form = dialog.page.findChild(MigrationLoginForm)
+            form.migration_username.setText(credentials['username'])
+            form.migration_password.setText(credentials['password'])
+            form.remember_migration_login.setChecked(True)
+            dialog.activateWindow()
+            self.app.processEvents()
+            form.migration_password.setFocus()
+            QTest.keyClick(form.migration_password, Qt.Key.Key_Return)
         self.assertEqual(['login','--sso','--session','pp'],calls[0][0])
         self.assertEqual(2,len(calls))
         self.assertIn('--atool-migration-login',calls[1][0])
         self.assertNotIn('temporary-secret',calls[1][0])
         self.assertEqual(credentials,calls[1][1]['private_input'])
         self.assertTrue(calls[1][1]['require_json'])
+        self.assertTrue(all(options['host'] is dialog for _, options in calls))
+        dialog.close()
+        dialog.deleteLater()
+        QCoreApplication.sendPostedEvents(dialog, QEvent.Type.DeferredDelete)
 
     def test_old_cli_shows_update_guidance(self):
         self.mode.write_text('unsupported')

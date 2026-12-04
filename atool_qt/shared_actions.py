@@ -9,95 +9,14 @@ from .grids import configure_grid
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QKeySequence, QShortcut
-from PySide6.QtWidgets import QAbstractItemView, QComboBox, QDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout
+from PySide6.QtWidgets import QAbstractItemView, QComboBox, QDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget
 
 from .session import PackageSession, read_json
+from .workflow_dialog import WorkflowDialog
 from .shared_packages import SharedPackages, bundle_paths, manifest, names
 
 
-def _copy_detail(form, title, value):
-    label = QLabel(str(value))
-    label.setTextFormat(Qt.TextFormat.PlainText)
-    label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-    label.setWordWrap(True)
-    label.setMinimumWidth(0)
-    form.addRow(title, label)
-
-
-class CopyPackageDialog(QDialog):
-    def __init__(self, workspace, source, target):
-        super().__init__(workspace)
-        self.setWindowTitle('Copy Package to Shared Storage')
-        self.setWindowModality(Qt.WindowModality.WindowModal)
-        self.resize(680, 350)
-        layout = QVBoxLayout(self)
-        heading = QLabel('Review package copy')
-        heading.setStyleSheet('font-weight: bold;')
-        layout.addWidget(heading)
-        form = QFormLayout()
-        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
-        form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
-        for title, value in zip(('Source package', 'Source version', 'Target package', 'Target version'), (*source, *target)):
-            _copy_detail(form, title, value)
-        layout.addLayout(form)
-        warning = QLabel('This replaces the target assembly template (AT JSON) and all document associations, '
-                         'including document order and Always Trigger settings.')
-        warning.setWordWrap(True)
-        warning.setStyleSheet('font-weight: bold;')
-        layout.addWidget(warning)
-        note = QLabel('The target package and version identity are retained.\n'
-                      'The copy updates shared storage. You can publish the target to Comms afterward.')
-        note.setWordWrap(True)
-        layout.addWidget(note)
-        layout.addStretch()
-        row = QHBoxLayout()
-        row.addStretch()
-        self.cancel_button = QPushButton('Cancel')
-        self.cancel_button.setDefault(True)
-        self.copy_button = QPushButton('Copy to Shared Storage')
-        self.copy_button.setAutoDefault(False)
-        self.cancel_button.clicked.connect(self.reject)
-        self.copy_button.clicked.connect(self.accept)
-        row.addWidget(self.cancel_button)
-        row.addWidget(self.copy_button)
-        layout.addLayout(row)
-
-
-class CopiedPackageDialog(QDialog):
-    def __init__(self, workspace, target):
-        super().__init__(workspace)
-        self.setWindowTitle('Package Copied')
-        self.setWindowModality(Qt.WindowModality.WindowModal)
-        self.resize(680, 260)
-        layout = QVBoxLayout(self)
-        heading = QLabel('Package copied to shared storage')
-        heading.setStyleSheet('font-weight: bold;')
-        layout.addWidget(heading)
-        form = QFormLayout()
-        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
-        form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
-        _copy_detail(form, 'Target package', target[0])
-        _copy_detail(form, 'Target version', target[1])
-        layout.addLayout(form)
-        note = QLabel('Publish this target to Comms now?\n'
-                      'You will select a configuration and review the dry run before publishing.')
-        note.setWordWrap(True)
-        layout.addWidget(note)
-        layout.addStretch()
-        row = QHBoxLayout()
-        row.addStretch()
-        self.done_button = QPushButton('Done')
-        self.done_button.setDefault(True)
-        self.publish_button = QPushButton('Publish to Comms…')
-        self.publish_button.setAutoDefault(False)
-        self.done_button.clicked.connect(self.reject)
-        self.publish_button.clicked.connect(self.accept)
-        row.addWidget(self.done_button)
-        row.addWidget(self.publish_button)
-        layout.addLayout(row)
-
-
-class SharedPicker(QDialog):
+class SharedPicker(WorkflowDialog):
     def __init__(self, workspace, unlock=False, copy_to=False, *, publish_options=None, on_copied=None):
         super().__init__(workspace)
         self.workspace, self.unlock = workspace, unlock
@@ -105,8 +24,10 @@ class SharedPicker(QDialog):
         self.copy_to, self.source_session = copy_to, workspace.session
         self.setWindowTitle('Copy Package To' if copy_to else 'Manual Shared Package Unlock' if unlock else 'Open Shared Package')
         self.resize(960, 560)
-        layout=QVBoxLayout(self)
+        self.selection_page = QWidget()
+        layout=QVBoxLayout(self.selection_page)
         if copy_to:
+            self.setWindowModality(Qt.WindowModality.WindowModal)
             form=QFormLayout()
             self.target_package=QComboBox()
             self.target_package.setPlaceholderText('Select a target package')
@@ -157,8 +78,17 @@ class SharedPicker(QDialog):
         self.open_button.clicked.connect(lambda:self.select(None))
         self.tree.itemDoubleClicked.connect(lambda *_:self.select(None))
         if copy_to:
+            cancel = QPushButton('Cancel')
+            cancel.setAutoDefault(False)
+            cancel.clicked.connect(self.reject)
+            row.insertWidget(row.indexOf(self.open_button), cancel)
+            refresh.setAutoDefault(False)
+            self.open_button.setDefault(True)
             self.tree.currentItemChanged.connect(self.update_copy_selection)
+        self.show_page(self.selection_page)
         self.refresh()
+        if copy_to:
+            self.target_package.setFocus()
 
     def retrieve(self):
         self.workspace.list_comms_packages()
@@ -268,16 +198,59 @@ class SharedPicker(QDialog):
             return
         entry=item.data(0,Qt.ItemDataRole.UserRole)
         if self.copy_to:
-            options={}
-            if self.publish_options is not None or self.on_copied:
-                options=dict(publish_options=self.publish_options,on_copied=self.on_copied)
-            success=self.workspace.copy_package_to(entry,self.source_session,**options)
-        else:
-            success=self.workspace.unlock_shared_entry(entry) if self.unlock else self.workspace.open_shared_entry(entry,mode)
+            self.review_copy(entry)
+            return
+        success=self.workspace.unlock_shared_entry(entry) if self.unlock else self.workspace.open_shared_entry(entry,mode)
         if success:
             self.accept()
         else:
             self.refresh()
+
+    def review_copy(self, entry, message=''):
+        sync_message, can_continue = self.workspace.shared_sync_issue('copy to this shared package')
+        source = ' '.join(names(self.source_session.bundle['manifest']))
+        target = ' '.join((entry['package_name'], entry['version_name']))
+        summary = (f'Source: {source}\nTarget: {target}\n\n'
+                   'Copying replaces the target assembly template and all document associations, including document '
+                   'order and Always Trigger settings. The target keeps its package and version identity.')
+        actions = [('Back', lambda: self.return_to_selection())]
+        if can_continue:
+            actions.append(('Copy to Shared Storage', lambda: self.copy_selected(entry, sync_message)))
+        self.prompt('\n\n'.join(part for part in (summary, message, sync_message) if part),
+                    actions, keep_previous=self.page is self.selection_page)
+
+    def return_to_selection(self, message=''):
+        self.show_page(self.selection_page)
+        self.refresh()
+        if message:
+            self.status.setText(message)
+        self.open_button.setFocus()
+
+    def copy_selected(self, entry, reviewed_sync):
+        sync_message, can_continue = self.workspace.shared_sync_issue('copy to this shared package')
+        if not can_continue or sync_message != reviewed_sync:
+            self.review_copy(entry)
+            return
+        try:
+            fresh = self.workspace.copy_package_to(entry, self.source_session)
+        except (ValueError, OSError) as error:
+            self.return_to_selection(str(error))
+            return
+        if not fresh:
+            self.return_to_selection('The source package could not be saved.')
+            return
+        self.selection_page.deleteLater()
+        target = ' '.join((fresh['package_name'], fresh['version_name']))
+        if self.on_copied:
+            try:
+                self.on_copied(fresh)
+            except (OSError, ValueError) as error:
+                self.show_result(f'{target} was copied to shared storage. Could not record the copy.\n\n{error}')
+                return
+        self.prompt(f'{target} was copied to shared storage.\n\nPublish this target to Comms now? '
+                    'You will select a configuration and review the dry run before publishing.',
+                    [('Done', self.accept), ('Publish to Comms…', lambda: self.workspace.publish_package(
+                        target_entry=fresh, host=self, **(self.publish_options or {})))])
 
 
 class CleanupDialog(QDialog):
@@ -433,47 +406,22 @@ class SharedPackageActions:
         self.copy_picker=SharedPicker(self, copy_to=True)
         self.copy_picker.show()
 
-    def copy_package_to(self, entry, source_session, *, publish_options=None, on_copied=None):
+    def copy_package_to(self, entry, source_session):
         if self.package_busy() or self.session is not source_session:
-            self.report_error('Copy Package', 'The source package changed. Reopen Copy To before continuing.')
-            return False
-        try:
-            self.flush_properties()
-            if self.editor.dirty and not self.save_package():
-                return False
-            store=self.shared_store()
-            fresh=store.entry(entry['package_dir'])
-            if not fresh or fresh.get('unavailable_reason') or fresh.get('lock') is not None:
-                raise ValueError('The target package version is unavailable or locked. Refresh and choose an unlocked version.')
-            source_names=names(self.session.bundle['manifest'])
-            target_names=(fresh['package_name'],fresh['version_name'])
-            source=' '.join(source_names)
-            target=' '.join(target_names)
-            self.copy_confirmation_dialog=CopyPackageDialog(self,source_names,target_names)
-            try:
-                confirmed=self.copy_confirmation_dialog.exec()==QDialog.DialogCode.Accepted
-            finally:
-                self.copy_confirmation_dialog.deleteLater()
-            if not confirmed:
-                return False
-            if not self.require_shared_sync('copy to this shared package'):
-                return False
-            store.copy_to(self.current_bundle_dir(), fresh['package_dir'],
-                          check_length_paths=self.comms.settings.get('check_jsonpath_length', False) is True)
-            self.statusBar().showMessage('Copied '+source+' to '+target+' in shared storage.', 10000)
-            if on_copied:
-                on_copied(fresh)
-            self.copied_package_dialog=CopiedPackageDialog(self,target_names)
-            try:
-                publish=self.copied_package_dialog.exec()==QDialog.DialogCode.Accepted
-            finally:
-                self.copied_package_dialog.deleteLater()
-            if publish:
-                self.publish_package(target_entry=fresh,**(publish_options or {}))
-            return True
-        except (OSError, ValueError) as error:
-            self.report_error('Copy Package', str(error))
-            return False
+            raise ValueError('The source package changed. Reopen Copy To before continuing.')
+        store = self.shared_store()
+        fresh = store.entry(entry['package_dir'])
+        if not fresh or fresh.get('unavailable_reason') or fresh.get('lock') is not None:
+            raise ValueError('The target package version is unavailable or locked. Refresh and choose an unlocked version.')
+        self.flush_properties()
+        if self.editor.dirty and not self.save_package():
+            return None
+        fresh = store.copy_to(self.current_bundle_dir(), fresh['package_dir'],
+                              check_length_paths=self.comms.settings.get('check_jsonpath_length', False) is True)
+        source = ' '.join(names(self.session.bundle['manifest']))
+        target = ' '.join((fresh['package_name'], fresh['version_name']))
+        self.statusBar().showMessage(f'Copied {source} to {target} in shared storage.', 10000)
+        return fresh
 
     def open_shared_entry(self,entry,mode=None):
         if self.package_busy():

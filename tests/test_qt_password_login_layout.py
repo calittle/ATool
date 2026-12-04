@@ -29,14 +29,14 @@ class PasswordLoginLayoutTests(unittest.TestCase):
                         self.addCleanup(dialog.close)
                         dialog.show()
                         self.app.processEvents()
-                        controls = [dialog.migration_username, dialog.migration_password,
-                                    dialog.remember_migration_login, dialog.test_migration_login_button,
-                                    dialog.forget_migration_login_button, *dialog.buttons.buttons()]
+                        controls = [dialog.form.migration_username, dialog.form.migration_password,
+                                    dialog.form.remember_migration_login, dialog.form.test_migration_login_button,
+                                    dialog.form.forget_migration_login_button, *dialog.buttons.buttons()]
                         for control in controls:
                             self.assertTrue(control.isVisible())
                             self.assertGreaterEqual(control.height(), control.minimumSizeHint().height())
                             parent = control.parentWidget()
                             self.assertTrue(parent.rect().contains(control.geometry()))
-                        self.assertGreater(dialog.migration_username.width(),
-                                           dialog.migration_username.sizeHint().width())
+                        self.assertGreater(dialog.form.migration_username.width(),
+                                           dialog.form.migration_username.sizeHint().width())
                         dialog.close()

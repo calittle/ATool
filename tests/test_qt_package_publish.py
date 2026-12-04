@@ -4,11 +4,11 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from PySide6.QtCore import QObject, QSettings, QTimer, Qt, Signal
+from PySide6.QtCore import QObject, QSettings, Qt, Signal
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QDialog, QLabel, QMessageBox
-from atool_qt.package_publish import PublishReviewDialog
-from atool_qt.shared_actions import CopyPackageDialog, CopiedPackageDialog
+from PySide6.QtWidgets import QApplication, QLabel, QPushButton
+from atool_qt.package_publish import PublishReview
+from atool_qt.shared_actions import SharedPicker
 from atool_qt.occs import CommandResult
 from atool_qt.shared_packages import encode, json_object
 from atool_qt.user_settings import UserSettings
@@ -53,13 +53,9 @@ class PublishTests(unittest.TestCase):
         reporter=patch.object(self.window,'report_error',side_effect=lambda title,message:self.errors.append((title,message)))
         reporter.start()
         self.addCleanup(reporter.stop)
-        review = patch.object(PublishReviewDialog, 'exec', return_value=QDialog.DialogCode.Accepted)
-        self.review = review.start()
-        self.addCleanup(review.stop)
-        for dialog in (CopyPackageDialog, CopiedPackageDialog):
-            confirmation = patch.object(dialog, 'exec', return_value=QDialog.DialogCode.Accepted)
-            confirmation.start()
-            self.addCleanup(confirmation.stop)
+        sync = patch.object(self.window, 'shared_sync_issue', return_value=('', True))
+        sync.start()
+        self.addCleanup(sync.stop)
         self.addCleanup(self.close)
 
     def close(self):
@@ -89,8 +85,9 @@ class PublishTests(unittest.TestCase):
             self.assertFalse(self.window.update_shared_package(release=False))
         sync.assert_not_called()
         self.assertFalse(self.calls)
-        self.assertEqual(2, len(self.errors))
-        self.assertTrue(all('JSONPath preflight failed' in message for _, message in self.errors))
+        self.assertEqual(1, len(self.errors))
+        self.assertIn('JSONPath preflight failed', self.errors[0][1])
+        self.assertIn('JSONPath preflight failed', self.result_text())
         self.window.comms.settings.payload['occs']['check_jsonpath_length'] = False
         with patch.object(self.window, 'flush_properties'), patch.object(self.window, 'require_shared_sync', return_value=True):
             self.assertTrue(self.window.update_shared_package(release=False))
@@ -108,7 +105,7 @@ class PublishTests(unittest.TestCase):
         self.calls.append(dict(args=args,callback=callback,options=kwargs,job=job))
         return job
 
-    def complete(self,index,value=None,code=0,cancelled=False):
+    def complete(self,index,value=None,code=0,cancelled=False, *, confirm_review=True):
         call=self.calls[index]
         result=CommandResult(code,'','',value,cancelled=cancelled)
         call['job'].done=True
@@ -124,12 +121,27 @@ class PublishTests(unittest.TestCase):
         elif not cancelled and call['options'].get('on_failure'):
             call['options']['on_failure'](result.message)
         call['job'].completed.emit(result)
+        host = call['options']['host']
+        if confirm_review and isinstance(host.page, PublishReview):
+            host.page.publish_button.click()
+
+    def result_text(self):
+        return self.window.publish_dialog.page.findChild(QLabel).text()
+
+    def select_copy(self, target, **kwargs):
+        picker = SharedPicker(self.window, copy_to=True, **kwargs)
+        self.addCleanup(picker.close)
+        picker.show()
+        picker.review_copy(target)
+        for title in ('Copy to Shared Storage', 'Publish to Comms…'):
+            next(button for button in picker.page.findChildren(QPushButton) if button.text() == title).click()
+        return picker
 
     def begin(self):
         self.assertTrue(self.window.publish_package())
         self.assertEqual(['list-configs','--session','np','--timeout','360000'],self.calls[0]['args'])
         self.complete(0,{'configs':[{'id':'12','shortName':'CLOSED','status':'Closed'},{'id':'11','shortName':'CFG11','status':'Open'}]})
-        dialog=self.window.publish_config_dialog
+        dialog=self.window.publish_dialog.page
         self.assertEqual(1,dialog.config.count())
         dialog.submit()
         self.assertEqual('11',self.window.comms.settings.get('last_config_id'))
@@ -161,9 +173,7 @@ class PublishTests(unittest.TestCase):
         window.refresh_edit()
         source_hashes=bundle_hashes(source_root)
         source_lock=window.shared_store().lock_path(window.shared_package_dir).read_bytes()
-        with patch.object(QMessageBox,'question',return_value=QMessageBox.StandardButton.Yes), \
-                patch.object(window,'require_shared_sync',return_value=True):
-            self.assertTrue(window.copy_package_to(target,session))
+        picker = self.select_copy(target)
         context=window.publish_context
         self.assertTrue(context['detached'])
         self.assertEqual(target['package_dir'],context['shared_dir'])
@@ -180,11 +190,11 @@ class PublishTests(unittest.TestCase):
         assert_triggers(context['stage'])
         self.complete(0,{'configs':[{'id':'11','shortName':'CFG11','status':'Open'}]})
         from PySide6.QtWidgets import QLabel
-        labels=[label.text() for label in window.publish_config_dialog.findChildren(QLabel)]
+        self.assertIs(context['host'], picker)
+        labels=[label.text() for label in picker.page.findChildren(QLabel)]
         self.assertIn('Target 3',labels)
-        window.publish_config_dialog.submit()
-        with patch.object(QMessageBox,'question',return_value=QMessageBox.StandardButton.Yes):
-            self.complete(1,{'changes':{'assemblyTemplate':True}})
+        picker.page.submit()
+        self.complete(1,{'changes':{'assemblyTemplate':True}})
         refreshed=json_object(context['stage']/'occs-package.json')
         refreshed['sourceHashes']={'assemblyTemplate':'server-refreshed'}
         (context['stage']/'occs-package.json').write_bytes(encode(refreshed))
@@ -205,16 +215,15 @@ class PublishTests(unittest.TestCase):
         target=self.copied_target()
         copied,receipts=[],[]
         options=dict(source_alias='guided-np',config_ids=['11'],on_success=receipts.append)
-        with patch.object(QMessageBox,'question',return_value=QMessageBox.StandardButton.Yes),patch.object(self.window,'require_shared_sync',return_value=True):
-            self.assertTrue(self.window.copy_package_to(target,self.window.session,publish_options=options,on_copied=copied.append))
+        picker = self.select_copy(target, publish_options=options, on_copied=copied.append)
         self.assertEqual(copied[0]['package_dir'],target['package_dir'])
         self.assertEqual('guided-np',self.calls[0]['args'][2])
         self.complete(0,{'configs':[{'id':'11','shortName':'Selected','status':'Open'},
                                   {'id':'99','shortName':'Outside migration','status':'Open'}]})
-        self.assertEqual(self.window.publish_config_dialog.config.count(),1)
+        self.assertEqual(picker.page.config.count(),1)
         with self.assertRaisesRegex(ValueError,'selected for this guided migration'):
             self.window.publish_args('99',False)
-        self.window.publish_config_dialog.submit()
+        picker.page.submit()
         self.complete(1,{'changes':{'assemblyTemplate':False}})
         self.assertEqual(receipts,[dict(package='Target',version='3',config_id='11',source='guided-np',no_changes=True)])
         self.assertIsNone(self.window.publish_context)
@@ -236,11 +245,12 @@ class PublishTests(unittest.TestCase):
                 else:
                     self.complete(0,{'configs':[{'id':'11','status':'Open'}]})
                     if outcome=='config-cancel':
-                        self.window.publish_config_dialog.reject()
+                        self.window.publish_dialog.reject()
                     else:
-                        self.window.publish_config_dialog.submit()
-                        with patch.object(PublishReviewDialog,'exec',return_value=QDialog.DialogCode.Rejected):
-                            self.complete(1,{'changes':{'assemblyTemplate':outcome=='decline-review'}})
+                        self.window.publish_dialog.page.submit()
+                        self.complete(1, {'changes': {'assemblyTemplate': outcome == 'decline-review'}}, confirm_review=False)
+                        if outcome == 'decline-review':
+                            self.window.publish_dialog.page.cancel_button.click()
                 self.assertIsNone(self.window.publish_context)
                 self.assertIsNone(self.window.shared_store().entry(target['package_dir'])['lock'])
                 self.assertEqual(before,bundle_hashes(target['published_dir']))
@@ -269,31 +279,31 @@ class PublishTests(unittest.TestCase):
         self.assertEqual(2,len(self.calls))
         self.assertFalse(stage.exists())
         self.assertTrue(self.window.documents.isEnabled())
-        self.review.assert_not_called()
+        self.assertIn('No package changes', self.result_text())
 
     def test_review_shows_destination_and_distinguishes_changes_from_uploads(self):
         self.begin()
-        def review():
-            dialog = self.window.publish_review_dialog
-            labels = [label.text() for label in dialog.findChildren(QLabel)]
-            self.assertIn('Bill', labels)
-            self.assertIn('2', labels)
-            self.assertIn('np', labels)
-            self.assertEqual(labels.count('andy30Nov26-1'), 1)
-            self.assertIn('459', labels)
-            rows = [[dialog.changes.topLevelItem(i).text(column) for column in range(3)]
-                    for i in range(dialog.changes.topLevelItemCount())]
-            self.assertEqual(rows, [['Assembly template', 'Changed', 'Planned'],
-                                    ['Version master', 'Unchanged', 'Planned'],
-                                    ['futureComponent', 'Changed', 'Not planned']])
-            self.assertTrue(dialog.cancel_button.isDefault())
-            self.assertFalse(dialog.publish_button.isDefault())
-            QTimer.singleShot(0, dialog.publish_button.click)
-            return QDialog.exec(dialog)
-        self.review.side_effect = review
+        host = self.window.publish_dialog
         self.complete(1, {'configId': {'shortName': 'andy30Nov26-1', 'name': 'andy30Nov26-1', 'resolved': '459'},
                           'changes': {'assemblyTemplate': True, 'versionMaster': False, 'futureComponent': True},
-                          'uploadPlan': {'assemblyTemplate': True, 'versionMaster': True}})
+                          'uploadPlan': {'assemblyTemplate': True, 'versionMaster': True}}, confirm_review=False)
+        review = host.page
+        labels = [label.text() for label in review.findChildren(QLabel)]
+        self.assertIn('Bill', labels)
+        self.assertIn('2', labels)
+        self.assertIn('np', labels)
+        self.assertEqual(labels.count('andy30Nov26-1'), 1)
+        self.assertIn('459', labels)
+        rows = [[review.changes.topLevelItem(i).text(column) for column in range(3)]
+                for i in range(review.changes.topLevelItemCount())]
+        self.assertEqual(rows, [['Assembly template', 'Changed', 'Planned'],
+                                ['Version master', 'Unchanged', 'Planned'],
+                                ['futureComponent', 'Changed', 'Not planned']])
+        self.assertTrue(review.cancel_button.isDefault())
+        self.assertFalse(review.publish_button.isDefault())
+        self.app.setActiveWindow(host)
+        review.publish_button.setFocus()
+        QTest.keyClick(host, Qt.Key.Key_Return)
         self.assertEqual(3, len(self.calls))
         self.assertNotIn('--dry-run', self.calls[2]['args'])
 
@@ -302,54 +312,46 @@ class PublishTests(unittest.TestCase):
             with self.subTest(action=action):
                 self.calls.clear()
                 context = self.begin()
-                def review():
-                    dialog = self.window.publish_review_dialog
-                    if action == 'cancel':
-                        callback = dialog.cancel_button.click
-                    elif action == 'escape':
-                        callback = lambda: QTest.keyClick(dialog, Qt.Key.Key_Escape)
-                    else:
-                        callback = dialog.close
-                    QTimer.singleShot(0, callback)
-                    return QDialog.exec(dialog)
-                self.review.side_effect = review
-                self.complete(1, {'changes': {'assemblyTemplate': True}})
+                host = self.window.publish_dialog
+                self.complete(1, {'changes': {'assemblyTemplate': True}}, confirm_review=False)
+                if action == 'cancel':
+                    QTest.keyClick(host, Qt.Key.Key_Return)
+                elif action == 'escape':
+                    QTest.keyClick(host, Qt.Key.Key_Escape)
+                else:
+                    host.close()
                 self.assertEqual(2, len(self.calls))
                 self.assertIsNone(self.window.publish_context)
                 self.assertFalse(context['stage'].exists())
 
     def test_review_uses_selected_config_when_response_omits_details(self):
         self.begin()
-        def review():
-            dialog = self.window.publish_review_dialog
-            labels = [label.text() for label in dialog.findChildren(QLabel)]
-            self.assertIn('CFG11', labels)
-            self.assertIn('11', labels)
-            self.assertEqual('Not reported', dialog.changes.topLevelItem(0).text(2))
-            return QDialog.DialogCode.Rejected
-        self.review.side_effect = review
-        self.complete(1, {'changes': {'assemblyTemplate': True}})
+        self.complete(1, {'changes': {'assemblyTemplate': True}}, confirm_review=False)
+        review = self.window.publish_dialog.page
+        labels = [label.text() for label in review.findChildren(QLabel)]
+        self.assertIn('CFG11', labels)
+        self.assertIn('11', labels)
+        self.assertEqual('Not reported', review.changes.topLevelItem(0).text(2))
+        review.cancel_button.click()
         self.assertEqual(2, len(self.calls))
 
     def test_file_changes_while_review_is_open_block_publish(self):
         context = self.begin()
-        def review():
-            path = context['root'] / 'assembly-template.json'
-            value = json_object(path)
-            value['changedDuringReview'] = True
-            path.write_bytes(encode(value))
-            return QDialog.DialogCode.Accepted
-        self.review.side_effect = review
-        self.complete(1, {'changes': {'assemblyTemplate': True}})
+        self.complete(1, {'changes': {'assemblyTemplate': True}}, confirm_review=False)
+        path = context['root'] / 'assembly-template.json'
+        value = json_object(path)
+        value['changedDuringReview'] = True
+        path.write_bytes(encode(value))
+        self.window.publish_dialog.page.publish_button.click()
         self.assertEqual(2, len(self.calls))
         self.assertIsNone(self.window.publish_context)
-        self.assertIn('changed after', self.errors[-1][1])
+        self.assertIn('changed after', self.result_text())
 
     def test_declining_review_and_cancellation_clean_snapshot(self):
         context=self.begin()
         stage=context['stage']
-        with patch.object(PublishReviewDialog,'exec',return_value=QDialog.DialogCode.Rejected):
-            self.complete(1,{'changes':{'assemblyTemplate':True}})
+        self.complete(1, {'changes': {'assemblyTemplate': True}}, confirm_review=False)
+        self.window.publish_dialog.page.cancel_button.click()
         self.assertEqual(2,len(self.calls))
         self.assertFalse(stage.exists())
         self.calls=[]
@@ -365,8 +367,7 @@ class PublishTests(unittest.TestCase):
         window.refresh_edit()
         with patch.object(window, 'require_shared_sync', return_value=True):
             context = self.begin()
-        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes):
-            self.complete(1, {'changes': {'assemblyTemplate': True}})
+        self.complete(1, {'changes': {'assemblyTemplate': True}})
         template = json_object(context['stage'] / 'assembly-template.json')
         template['ServerStamp'] = 'fresh'
         template['Documents'][0]['ServerUuid'] = 'new-document-uuid'
@@ -407,8 +408,7 @@ class PublishTests(unittest.TestCase):
         context = self.begin()
         copied = json_object(context['stage'] / 'occs-package.json')
         self.assertEqual(copied['files']['assemblyTemplate'], 'assembly-template.json')
-        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes):
-            self.complete(1, {'changes': {'assemblyTemplate': True}})
+        self.complete(1, {'changes': {'assemblyTemplate': True}})
         edited = json_object(context['stage'] / 'assembly-template.json')
         edited['ServerRefreshed'] = True
         (context['stage'] / 'assembly-template.json').write_bytes(encode(edited))
@@ -425,8 +425,7 @@ class PublishTests(unittest.TestCase):
         window.session.map_data({'name':'Alice'},'input.json')
         revision=window.session.mapping_revision
         context=self.begin()
-        with patch.object(QMessageBox,'question',return_value=QMessageBox.StandardButton.Yes):
-            self.complete(1,{'package':'Bill','version':'2','changes':{'assemblyTemplate':True},'uploadPlan':{'assemblyTemplate':True,'versionMaster':True}})
+        self.complete(1,{'package':'Bill','version':'2','changes':{'assemblyTemplate':True},'uploadPlan':{'assemblyTemplate':True,'versionMaster':True}})
         self.assertNotIn('--dry-run',self.calls[2]['args'])
         self.assertEqual(str(context['stage']),self.calls[2]['args'][4])
         value=json_object(context['stage']/'occs-package.json')
@@ -447,7 +446,7 @@ class PublishTests(unittest.TestCase):
         self.assertEqual('publishedToComms',entry['publication']['operation']['reason'])
         self.assertEqual('publishedToComms',json_object(context['root']/window.shared_store().BASELINE)['reason'])
         self.assertTrue(window.shared_store().matches(context['root'],window.shared_package_dir))
-        self.assertFalse(hasattr(window,'publish_result_dialog'))
+        self.assertIn('Package published to Comms', self.result_text())
         self.assertIn('Package published to Comms',window.statusBar().currentMessage())
 
     def test_changed_local_or_stage_snapshot_blocks_actual_publish(self):
@@ -456,17 +455,17 @@ class PublishTests(unittest.TestCase):
         value=json_object(path)
         value['externalChange']=True
         path.write_bytes(encode(value))
-        with patch.object(QMessageBox,'question',return_value=QMessageBox.StandardButton.Yes):
-            self.complete(1,{'changes':{'assemblyTemplate':True}})
+        self.complete(1,{'changes':{'assemblyTemplate':True}})
         self.assertEqual(2,len(self.calls))
         self.assertIsNone(self.window.publish_context)
-        self.assertIn('changed after',self.errors[-1][1])
+        self.assertIn('changed after',self.result_text())
         self.assertTrue(json_object(path)['externalChange'])
 
     def test_locked_config_retry_resolves_source_config_and_revalidates(self):
         context=self.begin()
-        with patch.object(QMessageBox,'question',return_value=QMessageBox.StandardButton.Yes):
-            self.complete(1,{'ok':False,'error':{'message':'SFD0375 - Item is locked for editing under ConfigId CFG22'}},code=1)
+        self.complete(1,{'ok':False,'error':{'message':'SFD0375 - Item is locked for editing under ConfigId CFG22'}},code=1)
+        next(button for button in self.window.publish_dialog.page.findChildren(QPushButton)
+             if button.text() == 'Retry Dry Run').click()
         self.assertEqual(['list-configs','--session','np','--timeout','360000'],self.calls[2]['args'])
         self.complete(2,{'configs':[{'id':'22','shortName':'CFG22','status':'Open'}]})
         self.assertIn('--dry-run',self.calls[3]['args'])
@@ -486,24 +485,31 @@ class PublishTests(unittest.TestCase):
         self.assertTrue(self.window.publish_package())
         self.complete(0,{'configs':[{'id':'1','shortName':'Closed','status':'Closed'}]})
         self.assertIsNone(self.window.publish_context)
-        self.assertIn('No valid open',self.errors[-1][1])
+        self.assertIn('No valid open',self.result_text())
 
-    def test_shared_sync_failure_after_publish_is_reported_without_false_remote_failure(self):
-        context=self.begin()
-        with patch.object(QMessageBox,'question',return_value=QMessageBox.StandardButton.Yes):
-            self.complete(1,{'changes':{'assemblyTemplate':True}})
-        with patch.object(self.window,'require_shared_sync',return_value=False):
-            self.complete(2,{'changes':{'assemblyTemplate':True}})
+    def test_sync_warning_after_publish_can_be_declined_in_the_copy_window(self):
+        target = self.copied_target()
+        picker = self.select_copy(target)
+        context = self.window.publish_context
+        self.complete(0, {'configs': [{'id': '11', 'status': 'Open'}]})
+        picker.page.submit()
+        self.complete(1, {'changes': {'assemblyTemplate': True}})
+        with patch.object(self.window, 'shared_sync_issue', return_value=('Sync could not be verified.', True)):
+            self.complete(2, {'changes': {'assemblyTemplate': True}})
+        self.assertIs(context, self.window.publish_context)
+        self.assertIn('Sync could not be verified', picker.page.findChild(QLabel).text())
+        next(button for button in picker.page.findChildren(QPushButton)
+             if button.text() == 'Skip Shared Update').click()
         self.assertIsNone(self.window.publish_context)
-        text=self.window.publish_result_dialog.text()
-        self.assertIn('Package published to Comms',text)
-        self.assertIn('Shared storage warning',text)
-        self.assertEqual('edit',self.window.shared_mode)
+        self.assertIsNone(self.window.shared_store().entry(target['package_dir'])['lock'])
+        text = picker.page.findChild(QLabel).text()
+        self.assertIn('Package published to Comms', text)
+        self.assertIn('Shared storage warning', text)
+        self.assertIn(str(context['root']), text)
 
     def test_external_change_during_remote_write_keeps_recovery_copy(self):
         context=self.begin()
-        with patch.object(QMessageBox,'question',return_value=QMessageBox.StandardButton.Yes):
-            self.complete(1,{'changes':{'assemblyTemplate':True}})
+        self.complete(1,{'changes':{'assemblyTemplate':True}})
         local=context['root']/'assembly-template.json'
         value=json_object(local)
         value['external']='keep'
@@ -513,15 +519,14 @@ class PublishTests(unittest.TestCase):
         self.assertIsNone(self.window.publish_context)
         recovery=next(context['root'].parent.glob(context['root'].name+'-published-recovery-*'))
         self.assertTrue((recovery/'occs-package.json').is_file())
-        self.assertIn('Local Refresh Failed',self.errors[-1][0])
-        self.assertIn(str(recovery),self.errors[-1][1])
+        self.assertIn('Local refresh failed', self.result_text())
+        self.assertIn(str(recovery),self.result_text())
 
 
     def test_reviewed_session_target_cannot_change_between_dry_run_and_publish(self):
         context=self.begin()
         self.window.comms.settings.payload['occs']['config_source_session_alias']='other-session'
-        with patch.object(QMessageBox,'question',return_value=QMessageBox.StandardButton.Yes):
-            self.complete(1,{'changes':{'assemblyTemplate':True}})
+        self.complete(1,{'changes':{'assemblyTemplate':True}})
         self.assertEqual('np',self.calls[2]['args'][2])
         self.complete(2,cancelled=True)
         self.assertFalse(context['stage'].exists())
@@ -531,8 +536,7 @@ class PublishTests(unittest.TestCase):
     def test_canceled_write_retains_cli_refreshed_snapshot_without_changing_local_files(self):
         context=self.begin()
         before=(context['root']/'occs-package.json').read_bytes()
-        with patch.object(QMessageBox,'question',return_value=QMessageBox.StandardButton.Yes):
-            self.complete(1,{'changes':{'assemblyTemplate':True}})
+        self.complete(1,{'changes':{'assemblyTemplate':True}})
         value=json_object(context['stage']/'occs-package.json')
         value['sourceHashes']['assemblyTemplate']='possibly-published'
         (context['stage']/'occs-package.json').write_bytes(encode(value))

@@ -129,18 +129,17 @@ class MigrationLoginActions:
         self.operation('Forget Password Login',['migration-login','forget','--session',self.migration_source],forgotten)
 
 
-class MigrationLoginDialog(MigrationLoginActions, QDialog):
+class MigrationLoginForm(MigrationLoginActions, QWidget):
     """Select and manage the source login before a Config menu migration."""
     def __init__(self, workspace, source, target='', *, source_uses_sso=False, purpose='migration'):
-        super().__init__(workspace)
+        # The caller places this form in the migration or conversion dialog.
+        super().__init__()
         self.workspace=workspace
         self.comms=workspace.comms
         self.migration_source=source
         self.source_uses_sso=source_uses_sso
-        self.credentials=None
         self.busy=False
         self.login_operation=None
-        self.setWindowTitle('Password Login')
         layout=QVBoxLayout(self)
         label=QLabel(f'Environment: {source}' if purpose=='conversion' else f'Source: {source}\nTarget: {target}')
         label.setTextFormat(Qt.TextFormat.PlainText)
@@ -155,13 +154,6 @@ class MigrationLoginDialog(MigrationLoginActions, QDialog):
         if source_uses_sso:
             self.separate_migration_login.setChecked(True)
         layout.addWidget(self.status)
-        self.buttons=QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-        self.buttons.button(QDialogButtonBox.StandardButton.Ok).setText('Continue')
-        self.buttons.accepted.connect(self.guard(self.submit))
-        self.buttons.rejected.connect(self.reject)
-        layout.addWidget(self.buttons)
-        self.ensurePolished()
-        self.resize(700, max(self.sizeHint().height(), layout.totalHeightForWidth(700)))
 
     def note(self, text):
         label=QLabel(text)
@@ -179,33 +171,65 @@ class MigrationLoginDialog(MigrationLoginActions, QDialog):
                 self.status.setText(str(error))
         return invoke
 
-    def submit(self):
+    def validated_credentials(self):
         credentials=self.migration_login_input()
         if credentials is None and self.source_uses_sso:
             raise ValueError('Enter a username and password. Your normal session uses SSO.')
-        self.credentials=credentials
-        self.accept()
+        return credentials
 
     def operation(self, title, args, callback, *, private_input=None):
         from .operations import OperationDialog
-        self.busy=True
-        self.body.setEnabled(False)
-        self.buttons.setEnabled(False)
+        from .workflow_dialog import WorkflowDialog
+
+        host = self.window()
+        self.busy = True
+
         def complete(result):
             callback(result.value)
+        options = dict(require_json=True, on_failure=self.status.setText, private_input=private_input)
+        if isinstance(host, WorkflowDialog):
+            job = self.workspace.run_comms_operation(title, args, complete, host=host, **options)
+        else:
+            operation = OperationDialog(host, title, args, complete, **options)
+            self.login_operation = operation
+            host.buttons.setEnabled(False)
+            operation.show()
+            job = operation.job
+
         def release(_):
-            self.busy=False
-            self.body.setEnabled(True)
-            self.buttons.setEnabled(True)
-        operation=OperationDialog(self,title,args,complete,require_json=True,
-                                  on_failure=self.status.setText,private_input=private_input)
-        self.login_operation=operation
-        operation.job.completed.connect(release)
-        operation.show()
-        return operation.job
+            self.busy = False
+            self.setEnabled(True)
+            if isinstance(host, MigrationLoginDialog):
+                host.buttons.setEnabled(True)
+
+        self.setEnabled(False)
+        job.completed.connect(release)
+        return job
+
+
+class MigrationLoginDialog(QDialog):
+    """Standalone password login for XML conversion."""
+    def __init__(self, workspace, source, target='', *, source_uses_sso=False, purpose='migration'):
+        super().__init__(workspace)
+        self.comms = workspace.comms
+        self.setWindowTitle('Password Login')
+        self.credentials = None
+        layout = QVBoxLayout(self)
+        self.form = MigrationLoginForm(workspace, source, target, source_uses_sso=source_uses_sso, purpose=purpose)
+        layout.addWidget(self.form)
+        self.buttons = buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        buttons.button(QDialogButtonBox.StandardButton.Ok).setText('Continue')
+        buttons.accepted.connect(self.form.guard(self.submit))
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+        self.ensurePolished()
+        self.resize(700, max(self.sizeHint().height(), layout.totalHeightForWidth(700)))
+
+    def submit(self):
+        self.credentials = self.form.validated_credentials()
+        self.accept()
 
     def reject(self):
-        if self.login_operation and not self.login_operation.job.done:
-            self.login_operation.job.cancel()
+        if self.form.login_operation and not self.form.login_operation.job.done:
+            self.form.login_operation.job.cancel()
         super().reject()
-

@@ -6,8 +6,10 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from PySide6.QtWidgets import QDialog
-from atool_qt.shared_actions import CopyPackageDialog, CopiedPackageDialog
+from PySide6.QtCore import Qt
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QLabel, QPushButton
+from atool_qt.shared_actions import SharedPicker
 from atool_qt.shared_packages import SharedPackages, bundle_hashes, encode, json_object
 
 
@@ -459,22 +461,25 @@ class SharedPackageInterfaceTests(unittest.TestCase):
         self.assertTrue(picker.isVisible())
         self.assertEqual(picker.tree.topLevelItemCount(), 1)
         self.assertEqual(picker.tree.topLevelItem(0).text(0), 'Target')
-        with patch.object(CopyPackageDialog, 'exec', return_value=QDialog.DialogCode.Accepted), \
-                patch.object(CopiedPackageDialog, 'exec', return_value=QDialog.DialogCode.Rejected), \
-                patch.object(self.window, 'require_shared_sync', return_value=True):
-            self.assertTrue(self.window.copy_package_to(target, session))
+        with patch.object(self.window, 'shared_sync_issue', return_value=('', True)):
+            picker.tree.setCurrentItem(picker.tree.topLevelItem(0))
+            picker.open_button.click()
+            self.copy_button(picker, 'Copy to Shared Storage').click()
         self.assertIs(self.window.session, session)
         self.assertEqual(self.errors, [])
         store = self.window.shared_store()
         lock = store.acquire(target)
-        picker.refresh()
+        picker.close()
+        self.window.show_copy_package()
+        picker = self.window.copy_picker
         self.assertFalse(picker.tree.topLevelItem(0).flags() & Qt.ItemFlag.ItemIsEnabled)
-        with patch.object(QMessageBox, 'question') as confirm:
-            self.assertFalse(self.window.copy_package_to(target, session))
-        confirm.assert_not_called()
-        self.assertIn('locked', self.errors[-1][1])
+        with self.assertRaisesRegex(ValueError, 'locked'):
+            self.window.copy_package_to(target, session)
         store.release(target, expected=lock)
         picker.close()
+
+    def copy_button(self, picker, label):
+        return next(button for button in picker.page.findChildren(QPushButton) if button.text() == label)
 
     def prepare_copy_dialog_test(self):
         import shutil
@@ -487,78 +492,78 @@ class SharedPackageInterfaceTests(unittest.TestCase):
         (target / 'occs-package.json').write_bytes(encode(value))
         return self.window.shared_store().publish(target, initial=True)
 
-    def test_copy_dialog_cancel_escape_and_close_leave_shared_target_untouched(self):
-        from PySide6.QtCore import QTimer, Qt
-        from PySide6.QtTest import QTest
-        from PySide6.QtWidgets import QLabel
+    def test_copy_review_back_escape_and_close_leave_shared_target_untouched(self):
         target = self.prepare_copy_dialog_test()
         before = bundle_hashes(target['published_dir'])
-        for action in ('cancel', 'escape', 'close'):
-            with self.subTest(action=action):
-                def review(dialog):
-                    labels = [label.text() for label in dialog.findChildren(QLabel)]
-                    for text in ('Invoice', '1', 'Target', '2'):
-                        self.assertIn(text, labels)
-                    self.assertIn('Always Trigger', ' '.join(labels))
-                    self.assertTrue(dialog.cancel_button.isDefault())
-                    self.assertFalse(dialog.copy_button.isDefault())
-                    callback = (dialog.cancel_button.click if action == 'cancel' else dialog.close
-                                if action == 'close' else lambda: QTest.keyClick(dialog, Qt.Key.Key_Escape))
-                    QTimer.singleShot(0, callback)
-                    return QDialog.exec(dialog)
-                with patch.object(CopyPackageDialog, 'exec', review), \
-                        patch.object(CopiedPackageDialog, 'exec') as copied, \
-                        patch.object(self.window, 'require_shared_sync') as sync:
-                    self.assertFalse(self.window.copy_package_to(target, self.window.session))
-                copied.assert_not_called()
-                sync.assert_not_called()
+        for action in ('back', 'escape', 'close'):
+            with self.subTest(action=action), patch.object(self.window, 'shared_sync_issue', return_value=('', True)):
+                picker = SharedPicker(self.window, copy_to=True)
+                picker.show()
+                picker.review_copy(target)
+                text = picker.page.findChild(QLabel).text()
+                self.assertIn('Invoice 1', text)
+                self.assertIn('Target 2', text)
+                self.assertIn('Always Trigger', text)
+                self.assertTrue(self.copy_button(picker, 'Back').isDefault())
+                self.assertFalse(self.copy_button(picker, 'Copy to Shared Storage').isDefault())
+                if action == 'back':
+                    QTest.keyClick(picker, Qt.Key.Key_Return)
+                    self.assertIs(picker.page, picker.selection_page)
+                elif action == 'escape':
+                    QTest.keyClick(picker, Qt.Key.Key_Escape)
+                    self.assertFalse(picker.isVisible())
+                else:
+                    picker.close()
+                    self.assertFalse(picker.isVisible())
                 self.assertEqual(before, bundle_hashes(target['published_dir']))
+                picker.close()
 
-    def test_copy_dialogs_copy_then_offer_publish_for_the_exact_target(self):
-        from PySide6.QtCore import QTimer
-        from PySide6.QtWidgets import QLabel
+    def test_copy_picker_copies_then_offers_publish_for_the_exact_target(self):
         target = self.prepare_copy_dialog_test()
         session = self.window.session
         source_hashes = bundle_hashes(self.window.current_bundle_dir())
         options = dict(source_alias='guided-np', config_ids=['11'])
         for publish_now in (False, True):
-            with self.subTest(publish_now=publish_now):
-                def confirm(dialog):
-                    QTimer.singleShot(0, dialog.copy_button.click)
-                    return QDialog.exec(dialog)
-                def copied(dialog):
-                    labels = [label.text() for label in dialog.findChildren(QLabel)]
-                    self.assertIn('Target', labels)
-                    self.assertIn('2', labels)
-                    self.assertIn('review the dry run', ' '.join(labels))
-                    self.assertTrue(dialog.done_button.isDefault())
-                    self.assertFalse(dialog.publish_button.isDefault())
-                    QTimer.singleShot(0, dialog.publish_button.click if publish_now else dialog.done_button.click)
-                    return QDialog.exec(dialog)
-                with patch.object(CopyPackageDialog, 'exec', confirm), \
-                        patch.object(CopiedPackageDialog, 'exec', copied), \
-                        patch.object(self.window, 'require_shared_sync', return_value=True), \
-                        patch.object(self.window, 'publish_package') as publish:
-                    receipts = []
-                    self.assertTrue(self.window.copy_package_to(target, session, publish_options=options, on_copied=receipts.append))
+            with self.subTest(publish_now=publish_now), \
+                    patch.object(self.window, 'shared_sync_issue', return_value=('', True)), \
+                    patch.object(self.window, 'publish_package') as publish:
+                receipts = []
+                picker = SharedPicker(self.window, copy_to=True, publish_options=options, on_copied=receipts.append)
+                picker.show()
+                picker.review_copy(target)
+                self.app.setActiveWindow(picker)
+                copy = self.copy_button(picker, 'Copy to Shared Storage')
+                copy.setFocus()
+                QTest.keyClick(picker, Qt.Key.Key_Return)
+                text = picker.page.findChild(QLabel).text()
+                self.assertIn('Target 2 was copied', text)
+                self.assertIn('review the dry run', text)
+                self.assertTrue(self.copy_button(picker, 'Done').isDefault())
+                action = 'Publish to Comms…' if publish_now else 'Done'
+                self.copy_button(picker, action).click()
                 self.assertEqual(receipts[0]['package_dir'], target['package_dir'])
                 if publish_now:
-                    publish.assert_called_once_with(target_entry=receipts[0], **options)
+                    publish.assert_called_once_with(target_entry=receipts[0], host=picker, **options)
                 else:
                     publish.assert_not_called()
                 self.assertIs(session, self.window.session)
                 self.assertEqual(source_hashes, bundle_hashes(self.window.current_bundle_dir()))
                 self.assertEqual('Target', json_object(target['published_dir'] / 'occs-package.json')['package']['shortName'])
+                picker.close()
 
-    def test_copy_without_confirmed_sync_never_offers_publish(self):
+    def test_copy_rechecks_shared_sync_after_review(self):
         target = self.prepare_copy_dialog_test()
         before = bundle_hashes(target['published_dir'])
-        with patch.object(CopyPackageDialog, 'exec', return_value=QDialog.DialogCode.Accepted), \
-                patch.object(CopiedPackageDialog, 'exec') as copied, \
-                patch.object(self.window, 'require_shared_sync', return_value=False):
-            self.assertFalse(self.window.copy_package_to(target, self.window.session))
-        copied.assert_not_called()
+        picker = SharedPicker(self.window, copy_to=True)
+        picker.show()
+        with patch.object(self.window, 'shared_sync_issue', side_effect=[
+                ('', True), ('OneDrive is stopped', False), ('OneDrive is stopped', False)]):
+            picker.review_copy(target)
+            self.copy_button(picker, 'Copy to Shared Storage').click()
+        self.assertEqual(['Back'], [button.text() for button in picker.page.findChildren(QPushButton)])
+        self.assertIn('OneDrive is stopped', picker.page.findChild(QLabel).text())
         self.assertEqual(before, bundle_hashes(target['published_dir']))
+        picker.close()
 
     def test_copy_targets_explicit_version_and_leaves_other_versions_unchanged(self):
         import shutil
@@ -594,11 +599,10 @@ class SharedPackageInterfaceTests(unittest.TestCase):
         # Refresh retains the exact version, rather than selecting another version.
         picker.refresh()
         self.assertEqual(picker.target_version.currentText(),'2')
-        with patch.object(CopyPackageDialog,'exec',return_value=QDialog.DialogCode.Accepted) as confirm, \
-                patch.object(CopiedPackageDialog,'exec',return_value=QDialog.DialogCode.Rejected), \
-                patch.object(self.window,'require_shared_sync',return_value=True):
+        with patch.object(self.window, 'shared_sync_issue', return_value=('', True)):
             picker.open_button.click()
-        confirm.assert_called_once()
+            self.copy_button(picker, 'Copy to Shared Storage').click()
+            self.copy_button(picker, 'Done').click()
         self.assertEqual([],self.errors)
         self.assertNotIn('originalVersion',json_object(targets['2']['published_dir']/'assembly-template.json'))
         for version in ('1','3'):

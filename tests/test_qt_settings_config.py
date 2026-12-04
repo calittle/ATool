@@ -1,14 +1,18 @@
 """Settings and configuration behavior; remote commands are captured locally."""
 import copy
 import json
+import sys
 import tempfile
+import time
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
 
-from PySide6.QtCore import QSettings
-from PySide6.QtWidgets import QApplication, QDialog, QMessageBox
+from PySide6.QtCore import QEvent, QSettings, Qt
+from PySide6.QtGui import QKeyEvent
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QDialog, QLabel, QMessageBox, QPushButton
 from atool_qt.configuration import ConfigLockouts, ConfigPicker, filtered_configs, lockout_window, login_args, normalize_configs
 from atool_qt.occs import CommandResult
 from atool_qt.session import demo_session
@@ -375,11 +379,14 @@ class SettingsConfigInterfaceTests(unittest.TestCase):
         with patch('atool_qt.configuration.QMessageBox.question', return_value=QMessageBox.StandardButton.Yes), patch.object(window, 'require_shared_sync', return_value=True):
             self.assertTrue(window.toggle_config_lock('10', 'Alpha'))
         self.assertEqual('Unlock', window.config_actions['Lock'].text())
-        with patch.object(window, 'report_error') as error, patch.object(window, 'run_comms_operation') as command:
-            self.assertFalse(window.close_config('np', 'Alpha', 'Alpha', protection_id='10'))
-            window.migrate_config(confirm=False)
+        with patch.object(window, 'run_comms_operation') as command:
+            dialog = ConfigPicker(window, [], 'close', 'np')
+            self.assertFalse(window.close_config('np', 'Alpha', 'Alpha', protection_id='10', host=dialog))
+            self.assertIn('locked', dialog.page.findChild(QLabel).text())
+            window.migrate_config()
+            self.assertIn('locked', window.migrate_config_dialog.page.findChild(QLabel).text())
+            window.migrate_config_dialog.close()
         command.assert_not_called()
-        self.assertEqual(2, error.call_count)
         with patch('atool_qt.configuration.QMessageBox.question', return_value=QMessageBox.StandardButton.Yes), patch.object(window, 'require_shared_sync', return_value=False):
             self.assertFalse(window.toggle_config_lock('10', 'Alpha'))
         self.assertTrue(window.config_is_locked('10'))
@@ -402,12 +409,20 @@ class SettingsConfigInterfaceTests(unittest.TestCase):
             self.assertIn('np', calls[-1])
             dialog = window.config_dialog
             dialog.picker.setCurrentIndex(0)
-            # Yes for close; No for the follow-up migration question.
-            with patch('atool_qt.configuration.QMessageBox.question', side_effect=[QMessageBox.StandardButton.Yes, QMessageBox.StandardButton.No]):
-                dialog.submit()
+            dialog.show()
+            QTest.keyClick(dialog.picker.lineEdit(), Qt.Key.Key_Return)
+            self.assertEqual('list-configs', calls[-1][0])
+            self.assertIn('Close Alpha', dialog.page.findChild(QLabel).text())
+            QTest.keyClick(dialog, Qt.Key.Key_Return)
             self.assertEqual(['close-config', '--session', 'np', '--config-id', 'Alpha'], calls[-1])
-            with patch('atool_qt.configuration.MigrationLoginDialog.exec',return_value=QDialog.DialogCode.Accepted):
-                window.migrate_config(confirm=False)
+            self.assertIs(window.config_dialog, dialog)
+            self.assertIn('Alpha closed', dialog.page.findChild(QLabel).text())
+            with patch('atool_qt.configuration.login_args', side_effect=lambda alias: ['login', '--session', alias]), \
+                    patch('atool_qt.migration_login.remembered_migration_login', return_value=''):
+                next(button for button in dialog.page.findChildren(QPushButton)
+                     if button.text() == 'Review Migration').click()
+                self.assertEqual('close-config', calls[-1][0])
+                QTest.keyClick(dialog, Qt.Key.Key_Return)
             self.assertEqual(['pp', 'np', 'default'], [args[args.index('--session') + 1] for args in calls[-4:-1]])
             self.assertEqual(['migrate', '--source-session', 'np', '--target-session', 'pp'], calls[-1])
         window.create_config()
@@ -418,11 +433,58 @@ class SettingsConfigInterfaceTests(unittest.TestCase):
         def create_command(title, args, callback=None, **kwargs):
             calls.append(args)
             callback(created)
-        with patch.object(window, 'run_comms_operation', side_effect=create_command), patch('atool_qt.configuration.QMessageBox.question', return_value=QMessageBox.StandardButton.Yes):
-            dialog.submit()
+        with patch.object(window, 'run_comms_operation', side_effect=create_command):
+            QTest.keyClick(dialog.short_name, Qt.Key.Key_Return)
+            self.assertNotEqual('create-config', calls[-1][0])
+            self.assertIn('Created', dialog.page.findChild(QLabel).text())
+            QTest.keyClick(dialog, Qt.Key.Key_Return)
+            self.assertIn('is now the active configuration', dialog.page.findChild(QLabel).text())
+        dialog.close()
         self.assertEqual(['create-config', '--short-name', 'Created', '--name', 'Created', '--desc', 'Description', '--timeout', '360000'], calls[-1])
         self.assertEqual('99', window.comms.settings.get('last_config_id'))
         self.assertEqual('Active: Created', window.active_config_action.text())
+
+    def test_create_keeps_progress_success_and_cancellation_in_the_same_window(self):
+        cli = self.root / 'fake-create-config'
+        cli.write_text(f"#!{sys.executable}\n"
+                       "import json, sys\n"
+                       "short = sys.argv[sys.argv.index('--short-name') + 1]\n"
+                       "print(json.dumps({'config': {'id': '88', 'shortName': short}}))\n")
+        cli.chmod(0o755)
+        self.window.comms.settings.payload['occs']['cli_path'] = str(cli)
+        for cancel in (True, False):
+            self.window.create_config()
+            dialog = self.window.create_config_dialog
+            self.app.setActiveWindow(dialog)
+            dialog.short_name.setText('Inline')
+            QTest.keyClick(dialog.short_name, Qt.Key.Key_Return)
+            confirm = next(button for button in dialog.page.findChildren(QPushButton)
+                           if button.text() == 'Create Config')
+            repeat = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Return, Qt.KeyboardModifier.NoModifier, '', True)
+            QApplication.sendEvent(confirm, repeat)
+            self.assertIsNone(dialog.operation)
+            QTest.keyClick(confirm, Qt.Key.Key_Return)
+            operation = dialog.operation
+            self.assertIs(operation.window(), dialog)
+            self.assertIs(dialog.page, operation)
+            job = operation.job
+            if cancel:
+                QTest.keyClick(dialog, Qt.Key.Key_Escape)
+            deadline = time.monotonic() + 5
+            while not job.done and time.monotonic() < deadline:
+                self.app.processEvents()
+                time.sleep(0.01)
+            self.assertTrue(job.done)
+            self.assertTrue(dialog.isVisible())
+            self.assertIsNone(dialog.operation)
+            result = dialog.page.findChild(QLabel).text()
+            if cancel:
+                self.assertIn('Create canceled', result)
+                self.assertNotEqual('88', self.window.comms.settings.get('last_config_id'))
+            else:
+                self.assertIn('now the active configuration', result)
+                self.assertEqual('88', self.window.comms.settings.get('last_config_id'))
+            dialog.close()
 
     def test_add_remove_lockout_dialog_updates_same_shared_store(self):
         window = self.window
@@ -597,10 +659,10 @@ class SettingsConfigInterfaceTests(unittest.TestCase):
         self.assertEqual('Unlock Configuration', dialog.lock_button.text())
         self.assertEqual('Beta', dialog.current()['shortName'])
         self.assertTrue(window.config_is_locked('20'))
-        with patch.object(window, 'report_error') as error, patch.object(window, 'run_comms_operation') as command:
+        with patch.object(window, 'run_comms_operation') as command:
             dialog.submit_button.click()
         command.assert_not_called()
-        error.assert_called_once()
+        self.assertIn('locked', dialog.status.text())
         dialog.search.setText('Alpha')
         self.assertIsNone(dialog.current())
         self.assertFalse(dialog.lock_button.isEnabled())
@@ -613,5 +675,8 @@ class SettingsConfigInterfaceTests(unittest.TestCase):
         self.assertEqual('Lock Configuration', dialog.lock_button.text())
         with patch.object(window, 'close_config', return_value=True) as close:
             dialog.submit_button.click()
-        close.assert_called_once_with('np', '20', 'Beta', protection_id='20')
-        self.assertFalse(dialog.isVisible())
+            close.assert_not_called()
+            next(button for button in dialog.page.findChildren(QPushButton)
+                 if button.text() == 'Close Configuration').click()
+        close.assert_called_once_with('np', '20', 'Beta', protection_id='20', host=dialog)
+        dialog.close()

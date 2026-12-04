@@ -8,21 +8,20 @@ from pathlib import Path
 from atool_core.jsonpath_preflight import require_valid_length_paths
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QComboBox, QDialog, QFormLayout, QHBoxLayout, QLabel, QMessageBox, QPlainTextEdit, QPushButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout
+from PySide6.QtWidgets import QComboBox, QFormLayout, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget
 
 from .configuration import config_label, filtered_configs, normalize_configs
 from .session import PackageSession, read_json
 from .shared_packages import bundle_hashes, bundle_paths, copy_bundle_files, encode, manifest, names
 from .storage import write_files
+from .workflow_dialog import WorkflowDialog, workflow_label
 
 
-class PublishReviewDialog(QDialog):
+class PublishReview(QWidget):
     """Review the dry-run destination and upload plan before a remote write."""
     def __init__(self, workspace, value, config_id):
-        super().__init__(workspace)
-        self.setWindowTitle('Publish Package to Comms')
-        self.setWindowModality(Qt.WindowModality.WindowModal)
-        self.resize(720, 440)
+        super().__init__()
+        host = workspace.publish_context['host']
         layout = QVBoxLayout(self)
         heading = QLabel('Review package changes')
         heading.setStyleSheet('font-weight: bold;')
@@ -82,26 +81,25 @@ class PublishReviewDialog(QDialog):
         self.cancel_button = QPushButton('Cancel')
         self.cancel_button.setDefault(True)
         self.publish_button = QPushButton('Publish')
-        self.publish_button.setAutoDefault(False)
-        self.cancel_button.clicked.connect(self.reject)
-        self.publish_button.clicked.connect(self.accept)
+        self.cancel_button.clicked.connect(host.reject)
+        self.publish_button.clicked.connect(lambda: workspace.publish_commit(config_id))
         row.addWidget(self.cancel_button)
         row.addWidget(self.publish_button)
         layout.addLayout(row)
 
 
-class PublishConfigDialog(QDialog):
+class PublishConfigPage(QWidget):
     def __init__(self,workspace,configs):
-        super().__init__(workspace)
+        super().__init__()
         self.workspace=workspace
-        self.setWindowTitle('Publish Package to Comms')
-        self.resize(660,240)
+        self.host = workspace.publish_context['host']
         layout=QVBoxLayout(self)
         form=QFormLayout()
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.DontWrapRows)
         root=workspace.publish_context['root']
-        form.addRow('Package',QLabel(' '.join(names(manifest(root)))))
+        form.addRow('Package', workflow_label(' '.join(names(manifest(root)))))
+        form.addRow('Comms session', workflow_label(workspace.publish_context['source_alias']))
         folder=QPlainTextEdit(str(root))
         folder.setReadOnly(True)
         folder.setFixedHeight(folder.fontMetrics().lineSpacing()*3+16)
@@ -123,16 +121,17 @@ class PublishConfigDialog(QDialog):
         row.addWidget(cancel)
         row.addWidget(submit)
         layout.addLayout(row)
-        cancel.clicked.connect(self.reject)
+        cancel.setAutoDefault(False)
+        submit.setDefault(True)
+        cancel.clicked.connect(self.host.reject)
         submit.clicked.connect(self.submit)
-        self.finished.connect(lambda _:workspace.finish_publish() if workspace.publish_context and not workspace.publish_context.get('started') else None)
+        self.status = workflow_label('')
+        layout.insertWidget(layout.count() - 1, self.status)
 
     def submit(self):
         config=self.config.currentData()
-        if config and self.workspace.set_active_config(config):
+        if config and self.workspace.set_active_config(config, on_error=self.status.setText):
             self.workspace.publish_context['selected_config']=copy.deepcopy(config)
-            self.workspace.publish_context['started']=True
-            self.accept()
             self.workspace.publish_dry_run(config['id'])
 
 
@@ -148,24 +147,53 @@ class PackagePublishActions:
         if hasattr(self,'publish_action'):
             self.publish_action.setEnabled(self.shared_mode=='edit' and bool(self.current_bundle_dir()) and not self.package_busy())
 
-    def publish_package(self, *, target_entry=None, source_alias=None, config_ids=None, on_success=None):
-        detached=target_entry is not None
+    def publish_package(self, *, target_entry=None, source_alias=None, config_ids=None, on_success=None,
+                        host=None, reviewed_sync=None):
+        detached = target_entry is not None
         if self.package_busy() or (not detached and (not self.current_bundle_dir() or self.shared_mode!='edit' or not self.shared_package_dir)):
-            self.report_error('Publish Package to Comms','Open a shared package for edit before publishing to Comms.')
+            message = 'Open a shared package for edit before publishing to Comms.'
+            if host is not None:
+                host.show_result(message)
+            else:
+                self.report_error('Publish Package to Comms', message)
             return False
+        if host is None:
+            host = WorkflowDialog(self)
+            host.setWindowModality(Qt.WindowModality.WindowModal)
+            host.resize(750, 460)
+            self.publish_dialog = host
+        host.setWindowTitle('Publish Package to Comms')
+        host.show()
+
+        def review_sync(action, heading):
+            message, can_continue = self.shared_sync_issue(action)
+            if not can_continue:
+                host.show_result(heading + '\n\n' + message)
+                return False
+            if message and message != reviewed_sync:
+                host.prompt(heading + '\n\n' + message,
+                            [('Done', host.accept), ('Continue to Publish', lambda: self.publish_package(
+                                target_entry=target_entry, source_alias=source_alias, config_ids=config_ids,
+                                on_success=on_success, host=host, reviewed_sync=message))])
+                return True
+            return None
+
+        if detached:
+            waiting = review_sync('lock the copied target for publishing', 'Prepare the target package for publishing')
+            if waiting is not None:
+                return waiting
         temporary=None
         target_lock=None
         store=self.shared_store()
         try:
             if detached:
-                if not self.require_shared_sync('lock the copied target for publishing'):
-                    return False
                 root=store.open_copy(target_entry, 'edit', require_unlocked=True)
                 shared_dir=target_entry['package_dir']
                 target_lock=store.entry(shared_dir)['lock']
             else:
                 self.flush_properties()
                 if self.editor.dirty and not self.save_package():
+                    host.show_result('The package could not be saved.')
                     return False
                 root=self.current_bundle_dir().resolve()
                 shared_dir=self.shared_package_dir
@@ -173,9 +201,11 @@ class PackagePublishActions:
                 if not detached:
                     require_valid_length_paths(self.session.payload)
                 require_valid_length_paths(read_json(bundle_paths(root, manifest(root))['assemblyTemplate']))
-            if not detached and not store.matches(root,shared_dir):
-                if not self.update_shared_package(release=False):
-                    return False
+            if not detached and not store.matches(root, shared_dir):
+                waiting = review_sync('update this shared package', 'Update shared storage before publishing')
+                if waiting is not None:
+                    return waiting
+                store.publish(root, shared_dir, release=False)
             store.verify_update(root,store.entry(shared_dir))
             temporary=tempfile.TemporaryDirectory(prefix='atool-publish-')
             stage=(Path(temporary.name)/'bundle').resolve()
@@ -188,11 +218,21 @@ class PackagePublishActions:
                 raise ValueError('The package changed while preparing its publish snapshot.')
             self.publish_context=dict(temporary=temporary,stage=stage,root=root,shared_dir=shared_dir,
                 detached=detached,target_lock=target_lock,active_root=self.current_bundle_dir(),
-                source_paths=source_paths,original_manifest=original_manifest,source_hashes=hashes,stage_hashes=bundle_hashes(stage),session=self.session,started=False,retried_configs=set(),
+                source_paths=source_paths,original_manifest=original_manifest,source_hashes=hashes,stage_hashes=bundle_hashes(stage),session=self.session,host=host,store=store,retried_configs=set(),
                 source_alias=str(source_alias or self.comms.settings.get('config_source_session_alias') or 'np'),
                 on_success=on_success,allowed_config_ids=None if config_ids is None else set(config_ids))
+            context = self.publish_context
+
+            def closed(_):
+                if self.publish_context is context:
+                    warning = self.finish_publish()
+                    if warning:
+                        self.report_error('Release Copied Package Lock', warning)
+
+            host.finished.connect(closed)
+            context['closed'] = closed
             self.update_actions()
-            alias=self.publish_context['source_alias']
+            alias=context['source_alias']
             def listed(result):
                 try:
                     configs=filtered_configs(normalize_configs(result.value),str(self.comms.settings.get('config_id_filter') or ''))
@@ -204,8 +244,10 @@ class PackagePublishActions:
                 if not configs:
                     self.publish_failed('No valid open configurations are available. Check the Configuration Filter.','','configs')
                     return
-                self.publish_config_dialog=PublishConfigDialog(self,configs)
-                self.publish_config_dialog.show()
+                page = PublishConfigPage(self, configs)
+                host.show_page(page)
+                host.resize(host.width(), 275)
+                page.config.setFocus()
             self.publish_operation('List Publish Configs',['list-configs','--session',alias,'--timeout',str(self.comms.settings.timeout_ms)],listed,
                 on_failure=lambda message:self.publish_failed(message,'','configs'))
             return True
@@ -214,9 +256,12 @@ class PackagePublishActions:
                 if temporary:
                     temporary.cleanup()
                 if target_lock:
-                    store.release(target_entry, expected=target_lock)
-            self.finish_publish()
-            self.report_error('Publish Package to Comms',str(error))
+                    try:
+                        store.release(target_entry, expected=target_lock)
+                    except (OSError, ValueError) as lock_error:
+                        host.show_result(f'{error}\n\nCould not release the target lock. {lock_error}')
+                        return False
+            self.show_publish_result(host, str(error))
             return False
 
     def publish_operation(self,title,args,callback,*,on_failure=None):
@@ -227,13 +272,16 @@ class PackagePublishActions:
         def failed(message):
             if self.publish_context is context and on_failure:
                 on_failure(message)
-        job=self.run_comms_operation(title,args,completed,require_json=True,on_failure=failed,close_on_success=True)
+        job=self.run_comms_operation(title,args,completed,require_json=True,on_failure=failed,close_on_success=True,
+                                     host=context['host'])
         self.package_download_jobs.append(job)
         def finished(result):
             if job in self.package_download_jobs:
                 self.package_download_jobs.remove(job)
             if result.cancelled and self.publish_context is context:
+                message = 'Publish canceled.'
                 if '--dry-run' not in args and args[:1] == ['package']:
+                    message += ' Check Comms to verify whether it applied the changes.'
                     try:
                         changed = bundle_hashes(context['stage']) != context['stage_hashes']
                     except (ValueError, OSError):
@@ -241,10 +289,10 @@ class PackagePublishActions:
                     if changed:
                         try:
                             recovery = self.preserve_publish_snapshot(context)
-                            self.statusBar().showMessage('Publish canceled; refreshed files retained at ' + str(recovery), 10000)
+                            message += '\n\nRefreshed files are available at ' + str(recovery)
                         except OSError as error:
-                            self.report_error('Canceled Publish Recovery', str(error))
-                self.finish_publish()
+                            message += '\n\nCould not retain the refreshed files. ' + str(error)
+                self.show_publish_result(context['host'], message)
             self.update_actions()
         job.completed.connect(finished)
         if job.done:
@@ -262,10 +310,11 @@ class PackagePublishActions:
             raise ValueError('The reviewed publish snapshot changed. Start a new dry run.')
         if self.comms.settings.get("check_jsonpath_length", False) is True:
             require_valid_length_paths(read_json(bundle_paths(context['stage'], manifest(context['stage']))['assemblyTemplate']))
-        entry=self.shared_store().entry(context['shared_dir'])
+        store = context['store']
+        entry = store.entry(context['shared_dir'])
         if not entry:
             raise ValueError('The shared package version is no longer available.')
-        self.shared_store().verify_update(context['root'],entry)
+        store.verify_update(context['root'], entry)
         return context
 
     def publish_args(self,config,dry_run):
@@ -288,21 +337,18 @@ class PackagePublishActions:
             changes=result.value.get('changes')
             if self.publish_context.get('on_success') and (not isinstance(changes,dict) or not changes or any(type(value) is not bool for value in changes.values())):
                 raise ValueError('The publish dry run did not return verified change flags. Retry before continuing the migration.')
-            changed=[str(key) for key,value in changes.items() if value] if isinstance(changes,dict) else []
+            changed = any(changes.values()) if isinstance(changes, dict) else False
+            host = self.publish_context['host']
             if not changed:
                 self.statusBar().showMessage('Comms dry run complete: no changes.',5000)
                 self.notify_publish_success(config,no_changes=True)
-                self.finish_publish()
+                self.show_publish_result(host, 'Comms dry run complete. No package changes to publish.')
                 return
-            self.publish_review_dialog=PublishReviewDialog(self,result.value,config)
-            try:
-                accepted=self.publish_review_dialog.exec()==QDialog.DialogCode.Accepted
-            finally:
-                self.publish_review_dialog.deleteLater()
-            if not accepted:
-                self.finish_publish()
-                return
-            self.publish_commit(config)
+            review = PublishReview(self, result.value, config)
+            host.show_page(review)
+            host.resize(host.width(), 440)
+            review.cancel_button.setDefault(True)
+            review.cancel_button.setFocus()
         self.publish_operation('Comms Publish Dry Run',args,reviewed,on_failure=lambda message:self.publish_failed(message,config,'dry-run'))
 
     def publish_commit(self,config):
@@ -334,10 +380,9 @@ class PackagePublishActions:
 
     def publish_completed(self,result):
         context=self.publish_context
-        warning=''
         try:
             if bundle_hashes(context['root'])!=context['source_hashes']:
-                raise ValueError('Comms was updated, but local files changed during publishing. The updated bundle is retained at '+str(context['stage']))
+                raise ValueError('Local files changed during publishing.')
             value=manifest(context['stage'])
             files={}
             for key,path in bundle_paths(context['stage'],value).items():
@@ -368,42 +413,62 @@ class PackagePublishActions:
                     self.editor.retain_history(previous_editor)
                 self.set_session(refreshed,preserve_selection=True)
                 context['session']=refreshed
-            try:
-                if not self.require_shared_sync('update this shared package after publishing'):
-                    raise ValueError('Shared storage was not updated because sync could not be confirmed.')
-                self.shared_store().publish(context['root'],context['shared_dir'],reason='publishedToComms',release=bool(context.get('detached')))
-                baseline=context['root']/self.shared_store().BASELINE
-                from .shared_packages import json_object
-                metadata=json_object(baseline)
-                metadata['reason']='publishedToComms'
-                write_files({baseline:encode(metadata)})
-            except (OSError,ValueError) as error:
-                warning=str(error)
-                if context.get('detached'):
-                    warning+='\nRefreshed target files are retained at '+str(context['root'])
             self.record_package_mru(*names(refreshed.bundle['manifest']))
-            message='Package published to Comms.\n\n'+self.publish_summary(result.value)
-            if warning:
-                message+='\n\nShared storage warning:\n'+warning
-            self.statusBar().showMessage('Package published to Comms.'+(' Shared storage needs attention.' if warning else ''),7000)
-            self.log(message)
-            if not warning:
-                self.notify_publish_success(context.get('config_id',''))
-            if warning:
-                self.publish_result_dialog=QMessageBox(QMessageBox.Icon.Warning,'Comms Publish Result',message,QMessageBox.StandardButton.Ok,self)
-                self.publish_result_dialog.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-                self.publish_result_dialog.show()
-        except (OSError,ValueError) as error:
-            # Preserve the server-refreshed snapshot for recovery after a successful remote write.
+            summary = 'Package published to Comms.\n\n' + self.publish_summary(result.value)
+        except (OSError, ValueError) as error:
             try:
-                recovery=self.preserve_publish_snapshot(context)
+                recovery = self.preserve_publish_snapshot(context)
             except OSError:
-                warning=' The refreshed publish snapshot could not be retained in local storage.'
+                warning = 'The refreshed publish snapshot could not be retained in local storage.'
             else:
-                warning=' Refreshed files are available at '+str(recovery)
-            self.report_error('Published to Comms; Local Refresh Failed',str(error)+warning)
-        finally:
-            self.finish_publish()
+                warning = 'Refreshed files are available at ' + str(recovery)
+            self.show_publish_result(context['host'],
+                                     f'Published to Comms. Local refresh failed.\n\n{error}\n\n{warning}')
+            return
+        self.refresh_published_shared_copy(context, summary)
+
+    def refresh_published_shared_copy(self, context, summary, *, reviewed_sync=None):
+        if self.publish_context is not context:
+            return
+        host = context['host']
+        action = 'update this shared package after publishing'
+        issue, can_continue = self.shared_sync_issue(action)
+
+        def complete(warning=''):
+            message = summary
+            if warning:
+                message += '\n\nShared storage warning:\n' + warning
+                if context['detached']:
+                    message += '\nRefreshed target files are retained at ' + str(context['root'])
+            else:
+                self.notify_publish_success(context.get('config_id', ''))
+            self.statusBar().showMessage('Package published to Comms.' +
+                                         (' Shared storage needs attention.' if warning else ''), 7000)
+            self.log(message)
+            self.show_publish_result(host, message)
+
+        if not can_continue:
+            complete(issue)
+            return
+        if issue and issue != reviewed_sync:
+            host.prompt(summary + '\n\n' + issue,
+                        [('Skip Shared Update', lambda: complete('Shared folder sync could not be confirmed.')),
+                         ('Update Shared Storage', lambda: self.refresh_published_shared_copy(context, summary,
+                                                                                              reviewed_sync=issue))])
+            return
+        try:
+            store = context['store']
+            store.publish(context['root'], context['shared_dir'], reason='publishedToComms',
+                          release=context['detached'])
+            baseline = context['root'] / store.BASELINE
+            from .shared_packages import json_object
+            metadata = json_object(baseline)
+            metadata['reason'] = 'publishedToComms'
+            write_files({baseline: encode(metadata)})
+        except (OSError, ValueError) as error:
+            complete(str(error))
+        else:
+            complete()
 
     def notify_publish_success(self,config,*,no_changes=False):
         context=self.publish_context
@@ -417,46 +482,63 @@ class PackagePublishActions:
         shutil.copytree(context['stage'],recovery)
         return recovery
 
-    def publish_failed(self,message,config,stage):
-        context=self.publish_context
-        match=re.search(r'SFD0375\s*-\s*Item is locked for editing under ConfigId\s+([^\s\'".,;]+)',message)
-        locked=match.group(1).strip() if match else ''
-        if context and locked and context.get('allowed_config_ids') is not None and locked not in context['allowed_config_ids']:
-            self.finish_publish()
-            self.report_error('Publish Package to Comms','The package is locked under Config '+locked+', which is outside this guided migration. Resolve the lock before continuing.')
+    def publish_failed(self, message, config, stage):
+        context = self.publish_context
+        if context is None:
             return
-        if context and locked and stage in ('dry-run','publish') and locked.casefold()!=str(config).casefold() and locked.casefold() not in context['retried_configs']:
-            if QMessageBox.question(self,'Package Locked',f'Package is locked under Config {locked}. Resolve that Config and retry with a new dry run?',QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)==QMessageBox.StandardButton.Yes:
+        host = context['host']
+        match = re.search(r"SFD0375\s*-\s*Item is locked for editing under ConfigId\s+([^\s'\".,;]+)", message)
+        locked = match.group(1).strip() if match else ''
+        if locked and context['allowed_config_ids'] is not None and locked not in context['allowed_config_ids']:
+            self.show_publish_result(host, f'The package is locked under Config {locked}, which is outside '
+                                           'this guided migration. Resolve the lock before continuing.')
+            return
+        if (locked and stage in ('dry-run', 'publish') and locked.casefold() != str(config).casefold()
+                and locked.casefold() not in context['retried_configs']):
+            def retry():
                 context['retried_configs'].add(locked.casefold())
-                alias=context['source_alias']
+                alias = context['source_alias']
+
                 def resolved(result):
-                    configs=normalize_configs(result.value)
-                    target=next((item for item in configs if locked.casefold() in {str(item.get(key) or '').casefold() for key in ('id','shortName','name')}),dict(id=locked,shortName=locked))
-                    if self.set_active_config(target):
+                    configs = normalize_configs(result.value)
+                    target = next((item for item in configs if locked.casefold() in {
+                        str(item.get(key) or '').casefold() for key in ('id', 'shortName', 'name')}),
+                        dict(id=locked, shortName=locked))
+                    if self.set_active_config(target, on_error=lambda error: self.show_publish_result(host, error)):
+                        context['selected_config'] = copy.deepcopy(target)
                         self.publish_dry_run(target['id'])
-                    else:
-                        self.finish_publish()
-                self.publish_operation('Resolve Locked Publish Config',['list-configs','--session',alias,'--timeout',str(self.comms.settings.timeout_ms)],resolved,
-                    on_failure=lambda error:self.publish_failed(error,locked,'configs'))
-                return
-        self.finish_publish()
-        self.report_error('Publish Package to Comms',message)
+
+                self.publish_operation('Resolve Locked Publish Config',
+                                       ['list-configs', '--session', alias, '--timeout', str(self.comms.settings.timeout_ms)],
+                                       resolved, on_failure=lambda error: self.publish_failed(error, locked, 'configs'))
+
+            host.prompt(f'Package is locked under Config {locked}. Resolve that Config and retry with a new dry run?',
+                        [('Cancel', host.reject), ('Retry Dry Run', retry)])
+            return
+        self.show_publish_result(host, message)
+
+    def show_publish_result(self, host, message):
+        warning = self.finish_publish()
+        if warning:
+            message += '\n\nCould not release the target lock. ' + warning
+        host.show_result(message)
 
     def finish_publish(self):
-        context=self.publish_context
-        self.publish_context=None
+        context = self.publish_context
+        self.publish_context = None
+        warning = ''
         if context:
+            context['host'].finished.disconnect(context['closed'])
             if context.get('target_lock'):
                 try:
-                    store=self.shared_store()
-                    entry=store.entry(context['shared_dir'])
-                    lock=entry.get('lock') if entry else None
-                    if lock and lock.get('lockToken')==context['target_lock'].get('lockToken'):
+                    store = context['store']
+                    entry = store.entry(context['shared_dir'])
+                    lock = entry.get('lock') if entry else None
+                    if lock and lock.get('lockToken') == context['target_lock'].get('lockToken'):
                         store.release(entry, expected=lock)
-                except (OSError,ValueError) as error:
-                    self.report_error('Release Copied Package Lock',str(error))
+                except (OSError, ValueError) as error:
+                    warning = str(error)
             context['temporary'].cleanup()
-        if hasattr(self,'publish_config_dialog') and self.publish_config_dialog.isVisible():
-            self.publish_config_dialog.reject()
-        if hasattr(self,'publish_action'):
+        if hasattr(self, 'publish_action'):
             self.update_actions()
+        return warning
