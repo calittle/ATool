@@ -1,5 +1,21 @@
 # ATool Release Notes
 
+## v2.8.1
+
+Changes since the published v2.8.0 release (`3379c6d`).
+
+- Keep **Config → Create** in one window from entry through confirmation,
+  progress, and the result. Press Enter to review, then Enter again to create
+  the configuration.
+- Keep **Package → Copy To** in one window through target selection, replacement
+  review, and optional publishing to Comms. Both Copy To and standalone publishing
+  show configuration selection, the dry-run review, shared storage warnings, and
+  the final result inline. Use Tab to focus the copy or publish action and Enter
+  to confirm it.
+- Keep **Config → Close** in one window through confirmation and the optional
+  migration. The same window shows migration sign-in, session refresh, progress,
+  and the command result.
+
 ## v2.8.0
 
 Changes since the published v2.7.3 release (`b3045cd`).
