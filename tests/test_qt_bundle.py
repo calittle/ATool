@@ -148,6 +148,33 @@ class PackageControlsTests(unittest.TestCase):
         from PySide6.QtWidgets import QApplication
         cls.app = QApplication.instance() or QApplication([])
 
+    def test_comms_filtered_conditions_open_and_save_unchanged(self):
+        from PySide6.QtCore import QSettings
+        from atool_qt.window import WorkspaceWindow
+
+        condition = "$..customerContactDetails[?(@.contactType=='CM-OBSFRT' || @.contactType=='CM-OBSFNRT')]"
+        content_condition = ("$..customerContactCharacteristics.customerContactCharacteristic"
+                             "[?(@.characteristicType=='CM-LANG' && @.characteristicValue=='ENGLISH')]")
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            make_bundle(root)
+            source = root / 'AT.json'
+            payload = json.loads(source.read_text())
+            payload['Documents'][0].update(Condition=condition, Layouts=[{
+                '$$Id': 'Letter', 'Contents': [{'$$Id': 'English', 'Condition': content_condition}],
+            }])
+            source.write_text(json.dumps(payload))
+            window = WorkspaceWindow(QSettings(str(root / 'qt.ini'), QSettings.Format.IniFormat))
+            window.comms.settings.payload.setdefault('application', {})['confirm_on_quit'] = False
+            self.addCleanup(window.close)
+            window.set_session(PackageSession.open(root))
+            self.assertEqual({}, window.validation_messages)
+            window.editor.save()
+
+            saved = PackageSession.open(root).payload['Documents'][0]
+            self.assertEqual(condition, saved['Condition'])
+            self.assertEqual(content_condition, saved['Layouts'][0]['Contents'][0]['Condition'])
+
     def test_buttons_trigger_order_and_drop_update_shared_model(self):
         from PySide6.QtCore import QSettings
         from atool_qt.window import WorkspaceWindow

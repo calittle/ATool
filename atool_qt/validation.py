@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 import unicodedata
 
-from atool_core.condition_evaluator import ConditionEvaluator
+from atool_core.condition_validation import condition_validation_messages
 from atool_core.jsonpath_preflight import length_path_issues
 
 class PayloadValidation:
@@ -96,63 +96,4 @@ class PayloadValidation:
             for item in value:
                 cls._normalize_field_mandatory_defaults(item)
 
-    @classmethod
-    def _at_condition_validation_messages(cls, condition: str, *, check_length_paths: bool = False) -> tuple[list[str], list[str]]:
-        text = str(condition or "").strip()
-        if not text:
-            return [], []
-        issues: list[str] = length_path_issues(text) if check_length_paths else []
-        warnings: list[str] = []
-        match = re.match(r"^\$\s*\[\s*\?\s*\((.*)\)\s*\]\s*$", text, flags=re.DOTALL)
-        if not match:
-            issues.append("Use the AT condition wrapper format: $[?(...)]")
-            return issues, warnings
-        body = match.group(1).strip()
-        if not body:
-            issues.append("Condition body cannot be empty.")
-            return issues, warnings
-        balance_error = cls._condition_delimiter_error(body)
-        if balance_error:
-            issues.append(balance_error)
-        issues.extend(ConditionEvaluator._condition_path_syntax_issues(body))
-        if "@" not in body and "$" not in body:
-            warnings.append("Condition body does not reference a JSON path using @ or $.")
-        if "==" in body and not re.search(r"[@$][\w.$@\[\]'\"*?()=<>!\s-]*==", body):
-            warnings.append("Condition uses ==, but no JSON path was found near the comparison.")
-        return issues, warnings
-
-    @staticmethod
-    def _condition_delimiter_error(expression: str) -> str:
-        pairs = {")": "(", "]": "[", "}": "{"}
-        opening = set(pairs.values())
-        stack: list[str] = []
-        quote = ""
-        escaped = False
-        for char in ConditionEvaluator._condition_syntax_text(expression):
-            if quote:
-                if escaped:
-                    escaped = False
-                    continue
-                if char == "\\":
-                    escaped = True
-                    continue
-                if char == quote:
-                    quote = ""
-                continue
-            if char in {"'", '"'}:
-                quote = char
-                continue
-            if char in opening:
-                stack.append(char)
-                continue
-            expected = pairs.get(char)
-            if expected is None:
-                continue
-            if not stack or stack[-1] != expected:
-                return f"Unbalanced delimiter near '{char}'."
-            stack.pop()
-        if quote:
-            return f"Unterminated quoted string ({quote})."
-        if stack:
-            return f"Unclosed delimiter '{stack[-1]}'."
-        return ""
+    _at_condition_validation_messages = staticmethod(condition_validation_messages)

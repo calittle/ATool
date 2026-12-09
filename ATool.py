@@ -29,6 +29,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError, available_timezones
 
 from atool_core.email_input import email_recipients, prepare_email_input
 from atool_core.condition_evaluator import ConditionEvaluator
+from atool_core.condition_validation import condition_validation_messages
 from atool_core.field_path_validation import separator_error, wildcard_concat_error
 from atool_core.jsonpath_recommendations import selector_recommendations
 from atool_core.jsonpath_preflight import length_path_issues, require_valid_length_paths
@@ -18183,72 +18184,13 @@ class AToolApp:
             return True
         return messagebox.askyesno(
             "Review Condition",
-            "The condition was applied in a valid AT wrapper, but it looks unusual.\n\n"
+            "This condition looks unusual.\n\n"
             + "\n".join(f"- {warning}" for warning in warnings)
             + "\n\nApply it anyway?",
             parent=parent,
         )
 
-    @classmethod
-    def _at_condition_validation_messages(cls, condition: str, *, check_length_paths: bool = False) -> tuple[list[str], list[str]]:
-        text = str(condition or "").strip()
-        if not text:
-            return [], []
-        issues: list[str] = length_path_issues(text) if check_length_paths else []
-        warnings: list[str] = []
-        match = re.match(r"^\$\s*\[\s*\?\s*\((.*)\)\s*\]\s*$", text, flags=re.DOTALL)
-        if not match:
-            issues.append("Use the AT condition wrapper format: $[?(...)]")
-            return issues, warnings
-        body = match.group(1).strip()
-        if not body:
-            issues.append("Condition body cannot be empty.")
-            return issues, warnings
-        balance_error = cls._condition_delimiter_error(body)
-        if balance_error:
-            issues.append(balance_error)
-        issues.extend(ConditionEvaluator._condition_path_syntax_issues(body))
-        if "@" not in body and "$" not in body:
-            warnings.append("Condition body does not reference a JSON path using @ or $.")
-        if "==" in body and not re.search(r"[@$][A-Za-z0-9_.$@\\[\\]'\"*?()=<>!\\s-]*==", body):
-            warnings.append("Condition uses ==, but no JSON path was found near the comparison.")
-        return issues, warnings
-
-    @staticmethod
-    def _condition_delimiter_error(expression: str) -> str:
-        pairs = {")": "(", "]": "[", "}": "{"}
-        opening = set(pairs.values())
-        stack: list[str] = []
-        quote = ""
-        escaped = False
-        for char in expression:
-            if quote:
-                if escaped:
-                    escaped = False
-                    continue
-                if char == "\\":
-                    escaped = True
-                    continue
-                if char == quote:
-                    quote = ""
-                continue
-            if char in {"'", '"'}:
-                quote = char
-                continue
-            if char in opening:
-                stack.append(char)
-                continue
-            expected = pairs.get(char)
-            if expected is None:
-                continue
-            if not stack or stack[-1] != expected:
-                return f"Unbalanced delimiter near '{char}'."
-            stack.pop()
-        if quote:
-            return f"Unterminated quoted string ({quote})."
-        if stack:
-            return f"Unclosed delimiter '{stack[-1]}'."
-        return ""
+    _at_condition_validation_messages = staticmethod(condition_validation_messages)
 
     def _show_associate_active_package_document_dialog(self) -> None:
         row = self._active_package_document_or_warn("Associate")

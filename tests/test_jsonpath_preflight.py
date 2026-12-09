@@ -66,6 +66,32 @@ class LengthPreflightTests(unittest.TestCase):
         self.assertEqual([], PayloadValidation._at_condition_validation_messages('$[?(@.items.length() > 0)]')[0])
         self.assertTrue(PayloadValidation._at_condition_validation_messages('invalid wrapper')[0])
 
+    def test_rooted_path_filters_keep_condition_validation(self):
+        valid = (
+            "$.letters[?(@.type=='notice')]",
+            "$.groups[0]['letters'][?(@.type=='notice')]",
+            r"$..letters[?(@.type =~ /[)\]]+/)]",
+        )
+        invalid = (
+            '$..letters[?(  )]',
+            '$..letters[?(@.active && (@.count > 0)]',
+            '$..letters[?(@.letter.@.type == "notice")]',
+            '$.letters.$.nested[?(@.active)]',
+            '$.letters[?(@.active)] || $.letters[?(@.enabled)]',
+        )
+        validate = PayloadValidation._at_condition_validation_messages
+        for expression in valid:
+            with self.subTest(expression=expression):
+                self.assertEqual(([], []), validate(expression))
+        for expression in invalid:
+            with self.subTest(expression=expression):
+                self.assertTrue(validate(expression)[0])
+        expression = '$..letters[?(@.items.length() > 0)]'
+        self.assertEqual(([], []), validate(expression))
+        self.assertIn('relative JSONPaths', validate(expression, check_length_paths=True)[0][0])
+        if AToolApp is not None:
+            self.assertEqual(([], []), AToolApp._at_condition_validation_messages(valid[0]))
+
     def test_length_check_defaults_off_for_save(self):
         with tempfile.TemporaryDirectory() as temporary:
             source = Path(temporary) / 'AT.json'
