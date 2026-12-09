@@ -78,6 +78,7 @@ class ContentHtmlParser(HTMLParser):
         self.table_row_open = False
         self.table_cell_count = 0
         self.table_cell_index = 0
+        self.active_comms_structure: dict[str, object] | None = None
 
     @classmethod
     def contains_table(cls, html: str) -> bool:
@@ -94,6 +95,22 @@ class ContentHtmlParser(HTMLParser):
             self.parts.append((text.replace("\xa0", " "), self._styles() if styles is None else styles))
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str]]) -> None:
+        if self.active_comms_structure is not None:
+            rendered_attrs = "".join(
+                f' {key}="{html_escape(value or "", quote=True)}"'
+                for key, value in attrs
+            )
+            body = self.active_comms_structure["body"]
+            assert isinstance(body, list)
+            body.append(f"<{tag}{rendered_attrs}>")
+            return
+        if tag in ("comms-cond", "comms-loop"):
+            self.active_comms_structure = {
+                "tag": tag,
+                "body": [],
+                "styles": dict(self._styles()),
+            }
+            return
         attrs_map = {key: value or "" for key, value in attrs}
         style: dict[str, str] = {}
         if tag in ("strong", "b"):
@@ -152,6 +169,20 @@ class ContentHtmlParser(HTMLParser):
             self._append("\ufeff")
 
     def handle_endtag(self, tag: str) -> None:
+        if self.active_comms_structure is not None:
+            structure_tag = str(self.active_comms_structure["tag"])
+            body = self.active_comms_structure["body"]
+            assert isinstance(body, list)
+            if tag == structure_tag:
+                raw = f"<{structure_tag}>{''.join(body)}</{structure_tag}>"
+                styles = self.active_comms_structure["styles"]
+                assert isinstance(styles, dict)
+                kind = "cond" if structure_tag == "comms-cond" else "loop"
+                self._append(self._structure_label(kind, raw), tuple(sorted({**styles, f"comms-{kind}": raw}.items())))
+                self.active_comms_structure = None
+            else:
+                body.append(f"</{tag}>")
+            return
         if tag == "tr" and self.table_depth and self.table_row_open:
             if self.parts and not self.parts[-1][0].endswith("\n"):
                 self._append("\n")
@@ -166,6 +197,11 @@ class ContentHtmlParser(HTMLParser):
             self.stack.pop()
 
     def handle_data(self, data: str) -> None:
+        if self.active_comms_structure is not None:
+            body = self.active_comms_structure["body"]
+            assert isinstance(body, list)
+            body.append(data)
+            return
         styles = dict(self._styles())
         expression = self.COMMS_DATA_EXPRESSION.fullmatch(data)
         if expression and styles.get("comms-data"):
