@@ -1,5 +1,16 @@
 # ATool Release Notes
 
+## v2.8.2
+
+Changes since the published v2.8.1 release (`19667f3`).
+
+- Accept Comms document and layout content conditions that use rooted JSONPath
+  filters such as `$..customerContactDetails[?(...)]`. Packages such as
+  `CLP_letters` can open without false validation errors and save with their
+  conditions intact. Malformed conditions still block saving.
+- Show saved Comms conditions and loops as chips when reopening content in the
+  legacy editor, keeping those controls visible in the formatted view.
+
 ## v2.8.1
 
 Changes since the published v2.8.0 release (`3379c6d`).
