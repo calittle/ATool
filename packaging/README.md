@@ -19,12 +19,14 @@ manual **Run workflow** control.
 
 The matrix uses `macos-latest` for ARM64, `macos-15-intel` for Intel, and
 `windows-2022` for Windows x64, using Python 3.12, pinned PyInstaller/PySide6,
-and the Node version and CLI repository in `runtime-versions.json`. The workflow selects GitHub's latest published stable
-OCCS CLI release once before starting the platform builds. All platforms use
+and the Node version and CLI repository in `runtime-versions.json`. The workflow
+resolves the published stable OCCS CLI release pinned for the ATool tag in
+`occs_release_tags`, or GitHub's latest stable release when there is no pin.
+All platforms use
 that release's exact commit; `npm ci --omit=dev` uses its lockfile on each OS.
 Drafts and prereleases are excluded. A missing release or failed lookup stops
 the build. Publish the OCCS CLI release before tagging ATool to include new CLI
-fixes. Rebuilding an existing ATool tag selects the latest CLI release again.
+fixes. Rebuilds of an existing ATool tag use the same selection rule.
 
 GitHub retired `macos-14` on November 2, 2026. ARM builds now use
 `macos-latest` to follow GitHub's supported default ARM image rather than a
@@ -114,7 +116,7 @@ windows. The extracted-bundle check verifies that the running app has an icon.
 Optional local validation, on the target operating system:
 
 1. Install `requirements-build.txt` in a development environment.
-2. Check out the latest published stable OCCS CLI release and run
+2. Check out the matching published stable OCCS CLI release and run
    `npm ci --omit=dev` there.
 3. Provide the target Node executable, its LICENSE, and `Python-LICENSE.txt`
    and `Qt-LGPL-3.0.txt` beside the Node LICENSE (the workflow retrieves these

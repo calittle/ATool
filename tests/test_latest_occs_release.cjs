@@ -48,6 +48,21 @@ test('annotated release tags are peeled to a commit shared by all platform build
   assert.equal(selected.revision, revision);
 });
 
+test('an ATool release pin selects the exact stable CLI tag without falling back to latest', async () => {
+  const tag = 'v1.5.1';
+  const github = fixture({ release: { tag_name: tag } });
+  github.rest.repos.getLatestRelease = async () => assert.fail('A pinned build must not query latest');
+  github.rest.repos.getReleaseByTag = async (args) => {
+    assert.deepEqual(args, { owner: 'calittle', repo: 'OCCS-CLI', tag });
+    return { data: { tag_name: tag } };
+  };
+  const selected = await latestOccsRelease(github, repository, tag);
+  assert.equal(selected.tag, tag);
+  assert.equal(selected.revision, revision);
+  github.rest.repos.getReleaseByTag = async () => { throw new Error('Not Found'); };
+  await assert.rejects(latestOccsRelease(github, repository, tag), /pinned OCCS CLI release v1\.5\.1.*Not Found/);
+});
+
 test('missing, draft, or prerelease releases fail without falling back to main', async () => {
   for (const release of [{ tag_name: '' }, { draft: true }, { prerelease: true }]) {
     await assert.rejects(latestOccsRelease(fixture({ release }), repository), /published stable release/);

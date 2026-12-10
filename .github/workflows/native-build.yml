@@ -28,7 +28,7 @@ permissions:
 
 jobs:
   resolve-cli:
-    name: Select latest OCCS CLI release
+    name: Select OCCS CLI release
     runs-on: ubuntu-latest
     outputs:
       repository: ${{ steps.cli.outputs.repository }}
@@ -51,15 +51,18 @@ jobs:
       - name: Test release selection
         run: node --test tests/test_latest_occs_release.cjs
 
-      - name: Resolve latest published OCCS CLI release
+      - name: Resolve published OCCS CLI release
         id: cli
         uses: actions/github-script@v7
+        env:
+          ATOOL_RELEASE_TAG: ${{ inputs.release_tag }}
         with:
           script: |
             const fs = require('node:fs');
             const { latestOccsRelease } = require('./tools/latest_occs_release.cjs');
             const settings = JSON.parse(fs.readFileSync('packaging/runtime-versions.json', 'utf8'));
-            const release = await latestOccsRelease(github, settings.occs_repository);
+            const pinnedTag = settings.occs_release_tags?.[process.env.ATOOL_RELEASE_TAG];
+            const release = await latestOccsRelease(github, settings.occs_repository, pinnedTag);
             core.setOutput('repository', release.repository);
             core.setOutput('revision', release.revision);
             core.setOutput('tag', release.tag);
@@ -108,8 +111,7 @@ jobs:
           from pathlib import Path
           values = json.loads(Path('packaging/runtime-versions.json').read_text())
           with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
-              for key, value in values.items():
-                  print(f'{key}={value}', file=output)
+              print(f"node_version={values['node_version']}", file=output)
           PY
 
       - name: Check out OCCS CLI runtime

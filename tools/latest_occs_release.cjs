@@ -1,14 +1,17 @@
-// Select GitHub's latest published stable release once for the whole build.
-async function latestOccsRelease(github, repository) {
+// Resolve a pinned or latest published stable release once for the whole build.
+async function latestOccsRelease(github, repository, pinnedTag) {
   const [owner, repo, extra] = repository.split('/');
   if (!owner || !repo || extra) throw new Error('Expected an OCCS CLI repository in owner/repo form.');
   let release;
   try {
-    ({ data: release } = await github.rest.repos.getLatestRelease({ owner, repo }));
+    ({ data: release } = pinnedTag
+      ? await github.rest.repos.getReleaseByTag({ owner, repo, tag: pinnedTag })
+      : await github.rest.repos.getLatestRelease({ owner, repo }));
   } catch (error) {
-    throw new Error(`Cannot resolve the latest published OCCS CLI release for ${repository}: ${error.message}`);
+    const selection = pinnedTag ? `pinned OCCS CLI release ${pinnedTag}` : 'latest published OCCS CLI release';
+    throw new Error(`Cannot resolve the ${selection} for ${repository}: ${error.message}`);
   }
-  if (!release.tag_name || release.draft || release.prerelease) {
+  if (!release.tag_name || (pinnedTag && release.tag_name !== pinnedTag) || release.draft || release.prerelease) {
     throw new Error('OCCS CLI must have a published stable release before building ATool.');
   }
   const { data: reference } = await github.rest.git.getRef({ owner, repo, ref: `tags/${release.tag_name}` });

@@ -10,6 +10,11 @@ Changes since the published v2.8.1 release (`19667f3`).
   conditions intact. Malformed conditions still block saving.
 - Show saved Comms conditions and loops as chips when reopening content in the
   legacy editor, keeping those controls visible in the formatted view.
+- Keep running and queued operations visible when clearing Activity. Preview
+  timers keep updating and show the final status when the operation ends.
+- Bundle OCCS CLI v1.5.1 (`5478bdd`), replacing v1.5.0 (`812a068`). When XML
+  extraction matches multiple records, use the first in file order and warn
+  with the match count. A missing match still produces an error.
 
 ## v2.8.1
 

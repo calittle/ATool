@@ -60,8 +60,9 @@ validation and tests instead.
 ## SSO release requirements
 
 The SSO action needs both the ATool Qt UI changes and OCCS CLI 1.4.0 or later.
-Native builds select the latest published stable OCCS release once and use its
-exact commit on all platforms. OCCS v1.4.0 is published; verify the version and
+Native builds select the pinned OCCS release for the ATool tag when configured,
+or the latest published stable release otherwise, and use its exact commit on
+all platforms. OCCS v1.4.0 is published; verify the version and
 commit actually bundled in `RUNTIME_INFO.json` before describing a dependency
 update in release notes. An older installed ATool keeps its original runtime.
 A custom CLI Path overrides the bundled CLI, so validate both selections.

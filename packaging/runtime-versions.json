@@ -1,4 +1,7 @@
 {
   "occs_repository": "calittle/OCCS-CLI",
+  "occs_release_tags": {
+    "v2.8.2": "v1.5.1"
+  },
   "node_version": "22.22.0"
 }
