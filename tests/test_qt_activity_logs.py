@@ -129,16 +129,20 @@ class ActivityTests(unittest.TestCase):
         self.assertIn('line-19999', self.activity.toPlainText())
         self.assertLessEqual(self.activity.document().blockCount(), 10000)
 
-    def test_clear_during_operation_preserves_later_file_diagnostics(self):
+    def test_clear_during_operation_preserves_later_diagnostics(self):
         job = Job()
         self.activity.track_operation(job)
         self.activity.clear()
         job.http_trace.emit('@OCCS_HTTP@' + json.dumps({
             'type': 'response', 'method': 'POST', 'status': 400, 'body': {'executionId': 'AFTER-CLEAR'}}))
         job.completed.emit(CommandResult(1, '', 'Failed after clear', None))
-        self.assertEqual(self.activity.toPlainText(), '')
+        screen = self.activity.toPlainText()
+        self.assertIn('Send Email · HTTP Response', screen)
+        self.assertIn('Send Email · Failed · Total', screen)
+        self.assertIn('Failed after clear', screen)
         self.assertTrue(self.activity.file_log.flush())
         text = self.activity.file_log.path.read_text()
+        self.assertEqual(text.count('Send Email · Queued'), 1)
         self.assertIn('AFTER-CLEAR', text)
         self.assertIn('Failed after clear', text)
 

@@ -126,9 +126,14 @@ print(json.dumps({'success': True, 'args': args}))
         job.output.emit('SECRET\n')
         self.assertNotIn('SPLIT_SECRET', activity.toPlainText())
         self.assertIn('[redacted]', activity.toPlainText())
+        job.output.emit('old pending diagnostic\nAuthorization: Bearer STILL_')
         activity.clear()
-        job.output.emit('late diagnostic\n')
-        self.assertEqual(activity.toPlainText(), '')
+        job.output.emit('PRIVATE\nlate diagnostic\n')
+        text = activity.toPlainText()
+        self.assertNotIn('old pending diagnostic', text)
+        self.assertNotIn('PRIVATE', text)
+        self.assertEqual(text.count('[redacted]'), 1)
+        self.assertIn('late diagnostic', text)
         job.cancel()
 
     def test_error_messages_and_activity_redaction(self):
@@ -277,17 +282,30 @@ print(json.dumps({'success': True, 'args': args}))
         self.assertEqual(3, activity.document().blockCount())
         self.assertFalse(activity.timer.isActive())
 
-    def test_clearing_activity_during_operation_preserves_new_messages(self):
+    def test_clearing_activity_keeps_running_and_queued_previews(self):
         activity = self.activity_log()
-        job = self.service.submit(['package', 'slow'])
+        finished = self.service.submit(['preview', 'finished'])
+        self.until(lambda: finished.done)
+        job = self.service.submit(['preview', 'slow'])
+        queued = self.service.submit(['preview', 'next'])
         self.until(lambda: job.started_at is not None)
-        activity.clear()
-        self.assertEqual('', activity.toPlainText())
+        activity.appendPlainText('Old activity before clearing')
+        activity.menu_actions['clear'].trigger()
+        self.assertEqual([
+            f'OCCS #2 · preview slow · Running · Elapsed {duration_text(job.elapsed_seconds)}',
+            'OCCS #3 · preview next · Queued',
+        ], activity.toPlainText().splitlines())
+        self.assertTrue(activity.timer.isActive())
         activity.appendPlainText('New activity after clearing')
-        activity.refresh_operations()
+        self.until(lambda: 'Elapsed 00:00:01' in activity.toPlainText())
+        queued.cancel()
         job.cancel()
-        self.until(lambda: job.done)
-        self.assertEqual('New activity after clearing', activity.toPlainText())
+        self.until(lambda: job.done and queued.done)
+        self.assertEqual([
+            f'OCCS #2 · preview slow · Cancelled · Total {duration_text(job.elapsed_seconds)}',
+            'OCCS #3 · preview next · Cancelled · Total 00:00:00',
+            'New activity after clearing',
+        ], activity.toPlainText().splitlines())
         self.assertFalse(activity.timer.isActive())
 
     def test_activity_retains_success_failure_timeout_and_failed_start_totals(self):

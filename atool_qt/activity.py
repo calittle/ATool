@@ -25,6 +25,12 @@ def duration_text(seconds):
     return f'{hours:02d}:{minutes:02d}:{seconds:02d}'
 
 
+def operation_line(job, label):
+    if job.started_at is None:
+        return f'{label} · Queued'
+    return f'{label} · Running · Elapsed {duration_text(job.elapsed_seconds)}'
+
+
 class ActivityLog(QPlainTextEdit):
     def __init__(self):
         super().__init__()
@@ -32,7 +38,6 @@ class ActivityLog(QPlainTextEdit):
         self.setUndoRedoEnabled(False)
         self.setMinimumHeight(55)
         self.operations = {}
-        self.file_operations = {}
         self.output_buffers = {}
         self.discard_output = set()
         self.debug_jobs = set()
@@ -222,17 +227,18 @@ class ActivityLog(QPlainTextEdit):
             menu.deleteLater()
 
     def clear(self):
-        # Old timing blocks must not overwrite new messages after a clear.
-        self.operations.clear()
-        self.output_buffers.clear()
-        self.discard_output.clear()
-        self.debug_jobs.clear()
-        self.discovery_reads.clear()
-        self.timer.stop()
         self.pending.clear()
         self.pending_bytes = self.text_bytes = 0
         self.batch_timer.stop()
         super().clear()
+        # Rebind active jobs to fresh timing blocks without logging them again.
+        for job, (_, label) in self.operations.items():
+            line = activity_text(operation_line(job, label))
+            separator = 0 if self.document().isEmpty() else 1
+            super().appendPlainText(line)
+            self.text_bytes += len(line.encode('utf-8')) + separator
+            self.operations[job] = (self.document().lastBlock(), label)
+        self.trim_backlog()
 
     def save_contents(self):
         path, _ = QFileDialog.getSaveFileName(
@@ -259,7 +265,6 @@ class ActivityLog(QPlainTextEdit):
         self.flush_pending()
         self.operations[job] = (self.document().lastBlock(), label)
         debug = bool(job.settings.payload.get('diagnostics', {}).get('debug_logging'))
-        self.file_operations[job] = (label, debug)
         if debug and job.args[:1] != ['login']:
             self.debug_jobs.add(job)
             self.log_request(job, label)
@@ -322,36 +327,28 @@ class ActivityLog(QPlainTextEdit):
                 self.appendPlainText(f'{label} · {text}')
 
     def append_http_trace(self, job, line):
-        file_only = job not in self.operations and self.file_log and self.file_operations.get(job, ('', False))[1]
-        if not file_only and (job not in self.operations or job not in self.debug_jobs):
+        if job not in self.operations or job not in self.debug_jobs:
             return
-        label = self.file_operations[job][0]
+        label = self.operations[job][1]
         try:
             event = json.loads(line[len(HTTP_TRACE_PREFIX):])
             # Email routing discovery is background work, not the send payload.
             # Also keep older CLI builds from flooding Activity with master records.
             if '--send-email' in job.args and event.get('method') == 'GET':
-                if not file_only and event.get('type') == 'request':
+                if event.get('type') == 'request':
                     self.discovery_reads[job] = self.discovery_reads.get(job, 0) + 1
                 return
             self.flush_discovery_summary(job)
             event = sanitized_http_value(event)
             kind = 'HTTP ' + str(event.get('type', 'diagnostic')).title()
             full = f'{label} · {kind}\n' + json.dumps(event, ensure_ascii=False, indent=2)
-            if file_only:
-                self.file_log.append(full)
-                return
             details = [str(event[key]) for key in ('method', 'url', 'status') if key in event]
             if 'durationMs' in event:
                 details.append(f'{event["durationMs"]} ms')
             summary = f'{label} · {kind} · ' + ' · '.join(details)
             self.append_entry(full, summary=summary.strip())
         except (ValueError, AttributeError, RecursionError):
-            message = f'{label} · Invalid HTTP diagnostic record (content omitted).'
-            if file_only:
-                self.file_log.append(message)
-            else:
-                self.appendPlainText(message)
+            self.appendPlainText(f'{label} · Invalid HTTP diagnostic record (content omitted).')
 
     def flush_discovery_summary(self, job):
         count = self.discovery_reads.pop(job, 0)
@@ -379,19 +376,10 @@ class ActivityLog(QPlainTextEdit):
     def refresh_operations(self):
         for job, (_, label) in self.operations.items():
             if job.started_at is not None:
-                self.replace_line(job, f'{label} · Running · Elapsed {duration_text(job.elapsed_seconds)}')
+                self.replace_line(job, operation_line(job, label))
 
     def finish_operation(self, job, result):
-        tracked = self.file_operations.get(job)
         if job not in self.operations:
-            self.file_operations.pop(job, None)
-            if tracked and self.file_log:
-                label = tracked[0]
-                status = ('Cancelled' if result.cancelled else 'Timed out' if result.timed_out
-                          else 'Completed' if result.successful else 'Failed')
-                self.file_log.append(f'{label} · {status} · Total {duration_text(job.elapsed_seconds)}')
-                if not result.successful and not result.cancelled:
-                    self.file_log.append(activity_text(result.message) if job.args[:1] != ['login'] else 'Comms login failed.')
             return
         _, label = self.operations[job]
         status = ('Cancelled' if result.cancelled else 'Timed out' if result.timed_out
@@ -410,6 +398,5 @@ class ActivityLog(QPlainTextEdit):
             detail = activity_text(result.message) if job.args[:1] != ['login'] else 'Comms login failed.'
             self.appendPlainText(f'{label} · Exit status {result.code}\n{detail}')
         del self.operations[job]
-        self.file_operations.pop(job, None)
         if not self.operations:
             self.timer.stop()
