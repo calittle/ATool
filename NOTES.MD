@@ -1,5 +1,22 @@
 # ATool Release Notes
 
+## v2.8.3
+
+Changes since the published v2.8.2 release (`69f5bc7`).
+
+- Keep incomplete shared package versions visible in **Open Shared Package**.
+  The status identifies missing files, and a tooltip explains how to check the
+  shared folder and refresh. Open, Download to Cache, and Compare Versions
+  are disabled until the package is available.
+- If a Comms download succeeds but writing it to shared storage fails, offer
+  to open the validated download locally so work can continue.
+- Evaluate every JSONPath input in multi-source `$.concat(...)` fields when
+  mapping sample data. Field previews show matches from either input or their
+  combined value, and the Fields panel shows each source path.
+- Bundle OCCS CLI v1.5.2 (`8ef20ce`), replacing v1.5.1 (`5478bdd`).
+  In the model inspector, numbered Cond chips jump to the matching details
+  within the content preview.
+
 ## v2.8.2
 
 Changes since the published v2.8.1 release (`19667f3`).
