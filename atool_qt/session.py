@@ -143,7 +143,9 @@ class PackageSession:
             if key in seen:
                 continue
             seen.add(key)
+            source_paths = ConditionEvaluator._concat_source_paths(path)
             fields.append({"name": key[0], "path": path, "true_path": normalizer._normalize_true_path(path),
+                           "concat_paths": source_paths if len(source_paths) > 1 else [],
                            "mandatory": mandatory, "descr": str(item.get("Descr", "")),
                            "updated": str(item.get("Updated", "")), "source": item})
         return cls(str(payload.get("$$Id") or (source.stem if source else "Package")), source, documents, fields,
@@ -225,7 +227,13 @@ class PackageSession:
     def map_data(self, data: object, name: str) -> None:
         evaluator = ConditionEvaluator(self.fields, bare_paths_require_match=self.bare_paths_require_match)
         # Build all results first so failed jobs cannot leave partial mapping state.
-        values = [evaluator._extract_values_by_path(data, item["true_path"]) for item in self.fields]
+        # Single-source fields retain their node previews. Multi-source concat
+        # needs the full expression to include matches from every argument.
+        values = [
+            evaluator._resolve_field_expression(data, item["path"]) if item.get("concat_paths")
+            else evaluator._extract_values_by_path(data, item["true_path"])
+            for item in self.fields
+        ]
         triggers = []
         for doc in self.documents:
             warnings: list[str] = []

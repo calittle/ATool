@@ -95,6 +95,33 @@ class WorkspaceTests(unittest.TestCase):
         field.search.setText("absent")
         self.assertEqual("", field.true_path.text())
 
+    def test_fields_panel_maps_both_concat_paths(self):
+        agreements = "$.billPrint.premise.premList[*].serviceAgreement.saList"
+        rate = (f"{agreements}[*].billSegment.bsegList[*].billCalcHdr.billCalcHdrList"
+                "[?(@.rateSched == 'E-NRT')].rateSched")
+        sa_type = f"{agreements}[?(@.saType == 'BC-COM' || @.saType == 'BC-MANF' || @.saType == 'BC-INF')].saType"
+        session = PackageSession.from_payload({"Fields": [
+            {"Name": "has_ENRT", "Path": f'$.concat({rate},{sa_type},"")'},
+        ]})
+        for rate_value, sa_value, expected in (
+            ("E-RES", "BC-COM", ["BC-COM"]),
+            ("E-NRT", "RES", ["E-NRT"]),
+            ("E-NRT", "BC-MANF", ["E-NRTBC-MANF"]),
+            ("E-RES", "RES", []),
+        ):
+            with self.subTest(rate=rate_value, sa_type=sa_value):
+                agreement = {"saType": sa_value, "billSegment": {"bsegList": [
+                    {"billCalcHdr": {"billCalcHdrList": [{"rateSched": rate_value}]}}
+                ]}}
+                payload = {"billPrint": {"premise": {"premList": [
+                    {"serviceAgreement": {"saList": [agreement]}}
+                ]}}}
+                session.map_data(payload, "bill.json")
+                self.window.set_session(session)
+                field = self.window.fields
+                self.assertEqual(expected, json.loads(field.result.toPlainText()))
+                self.assertEqual([rate, sa_type], field.true_path.toolTip().splitlines())
+
     def test_layout_manager_tracks_document_and_nested_selection(self):
         layouts = self.window.layouts
         # Exercise the AT hierarchy independently of any personal Comms cache.

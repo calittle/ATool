@@ -191,65 +191,6 @@ class LayoutResolver:
             raise ValueError(f"No active cached version on {effective_date}")
         return max(candidates, key=lambda pair: pair[0])[1]
 
-    @staticmethod
-    def _arguments(expression: str) -> list[str]:
-        result: list[str] = []
-        start = 0
-        parens = brackets = 0
-        quote_char = ""
-        escaped = False
-        for index, char in enumerate(expression):
-            if quote_char:
-                if escaped:
-                    escaped = False
-                elif char == "\\":
-                    escaped = True
-                elif char == quote_char:
-                    quote_char = ""
-                continue
-            if char in "'\"":
-                quote_char = char
-            elif char == "(":
-                parens += 1
-            elif char == ")":
-                parens -= 1
-            elif char == "[":
-                brackets += 1
-            elif char == "]":
-                brackets -= 1
-            elif char == "," and parens == brackets == 0:
-                result.append(expression[start:index].strip())
-                start = index + 1
-        result.append(expression[start:].strip())
-        return result
-
-    def _path_values(self, path: str) -> list[Any]:
-        path = path.strip()
-        wrapper = re.fullmatch(r"\$\.?(concat|length)\((.*)\)", path, re.DOTALL)
-        if wrapper:
-            operation, arguments = wrapper.group(1), self._arguments(wrapper.group(2))
-            if operation == "length":
-                argument = arguments[0].strip()
-                # Comms field definitions can wrap a terminal length() in
-                # $.length(...). Count the selected nodes once; applying the
-                # terminal call to each filtered object discards those nodes.
-                while argument.endswith('.length()'):
-                    argument = argument[:-len('.length()')].rstrip()
-                return [len(self._path_values(argument))]
-            pieces: list[str] = []
-            for argument in arguments:
-                literal, is_literal = self.evaluator._parse_condition_literal(argument)
-                if is_literal:
-                    pieces.append("" if literal is None else str(literal))
-                else:
-                    pieces.extend(str(value) for value in self._path_values(argument) if value is not None)
-            combined = "".join(pieces)
-            return [combined] if combined else []
-        if not path.startswith("$"):
-            self._warn(f"Unsupported field path: {path}")
-            return []
-        return self.evaluator._extract_values_by_path(self.payload, path)
-
     def _field(self, name: str) -> dict[str, Any]:
         if name not in self.fields:
             name = self._field_names.get(name.casefold(), name)
@@ -261,7 +202,7 @@ class LayoutResolver:
             result = {"name": name, "path": "(system generated)", "values": [self.system_fields[name]]}
         elif name in self.fields:
             path = self.fields[name]
-            result = {"name": name, "path": path, "values": self._path_values(path)}
+            result = {"name": name, "path": path, "values": self.evaluator._resolve_field_expression(self.payload, path, warn=self._warn)}
         else:
             self._warn(f"Unknown field {name!r}")
             result = {"name": name, "path": "(unknown)", "values": [], "unknown": True}

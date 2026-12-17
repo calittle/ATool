@@ -423,7 +423,9 @@ class ManagerPanel(QWidget):
                 box.clear()
             if self.kind == "fields":
                 self.true_path.clear()
+                self.true_path.setToolTip("")
                 self.path_hierarchy.clear()
+                self.path_hierarchy.setToolTip("")
             else:
                 self.package_status.clear()
                 self.always_trigger.setChecked(False)
@@ -436,8 +438,13 @@ class ManagerPanel(QWidget):
         self.description.setPlainText(record.get("descr", ""))
         self.expression.setPlainText(record.get("condition", "") if self.kind == "documents" else record["path"])
         if self.kind == "fields":
-            self.true_path.setText(record["true_path"])
-            self.path_hierarchy.setText(" > ".join(DataQueries._path_to_segments(record["true_path"])))
+            paths = record.get("concat_paths") or [record["true_path"]]
+            hierarchies = [" > ".join(DataQueries._path_to_segments(path)) for path in paths]
+            for box, parts in ((self.true_path, paths), (self.path_hierarchy, hierarchies)):
+                box.setText(" | ".join(parts))
+                box.setToolTip("\n".join(parts) if len(parts) > 1 else "")
+                if len(parts) > 1:
+                    box.setCursorPosition(0)
             result = pretty(record.get("mapped_values", [])) if self.session.mapped else "Map a JSON data file to inspect values."
         else:
             self.package_status.setText(f"{self.session.name} · {record.get('status', '')}")

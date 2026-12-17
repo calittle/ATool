@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from functools import lru_cache
 
 
@@ -887,6 +888,52 @@ class ConditionEvaluator:
             if normalized.startswith("@"):
                 normalized = "$" + normalized[1:]
             return normalized
+
+    @staticmethod
+    def _field_call(path: str) -> tuple[str, list[str]] | None:
+        match = re.fullmatch(r"\$\.?(concat|length)\s*\((.*)\)", path.strip(), re.DOTALL)
+        if match is None:
+            return None
+        operation, arguments = match.groups()
+        return operation, ConditionEvaluator._split_top_level_operator(arguments, ",")
+
+    @classmethod
+    def _concat_source_paths(cls, path: str) -> list[str]:
+        call = cls._field_call(path)
+        if call is None or call[0] != "concat":
+            return []
+        return [argument for argument in call[1] if argument.startswith("$")]
+
+    def _resolve_field_expression(
+        self, payload: object, path: str, *, warn: Callable[[str], None] | None = None,
+    ) -> list[object]:
+        path = path.strip()
+        call = self._field_call(path)
+        if call is not None:
+            operation, arguments = call
+            if operation == "length":
+                if not arguments:
+                    return [0]
+                argument = arguments[0]
+                # Count selected nodes once when a Comms field wraps a terminal length().
+                while argument.endswith(".length()"):
+                    argument = argument[:-len(".length()")].rstrip()
+                return [len(self._resolve_field_expression(payload, argument, warn=warn))]
+            pieces: list[str] = []
+            for argument in arguments:
+                literal, is_literal = self._parse_condition_literal(argument)
+                if is_literal:
+                    pieces.append("" if literal is None else str(literal))
+                else:
+                    values = self._resolve_field_expression(payload, argument, warn=warn)
+                    pieces.extend(str(value) for value in values if value is not None)
+            combined = "".join(pieces)
+            return [combined] if combined else []
+        if not path.startswith("$"):
+            if warn is not None:
+                warn(f"Unsupported field path: {path}")
+            return []
+        return self._extract_values_by_path(payload, path)
 
     def _extract_values_by_path(self, payload: object, path: str) -> list[object]:
             normalized_path = path.strip()
