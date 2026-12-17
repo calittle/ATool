@@ -13,6 +13,8 @@ Changes since the published v2.8.3 release (`bbc16ba`).
 - Search the highest cached version of each resource by default, or clear
   **Latest version only** to include older versions. Results show the resource,
   version, cache path, and matching lines so you can locate the source.
+  Matching-line previews decode HTML entities so quotes, ampersands, and other
+  characters are readable in cached markup.
 
 ## v2.8.3
 

@@ -91,7 +91,8 @@ class CacheSearchTests(unittest.TestCase):
         from atool_qt.window import WorkspaceWindow
 
         app = QApplication.instance() or QApplication([])
-        self.put('contents/Approval/versions/1/body.blob', 'Please enable AUTOPAY.')
+        self.put('contents/Approval/versions/1/body.blob',
+                 '&amp;' * 70 + '&lt;span&gt;&#34;AUTOPAY&#34; &#61; on&lt;/span&gt;')
         self.put('contents/Welcome/versions/1/body.blob', 'AUTOPAY is available.')
         window = WorkspaceWindow(QSettings(str(self.root / 'qt.ini'), QSettings.Format.IniFormat))
         settings = UserSettings(self.root / 'user.json')
@@ -122,5 +123,6 @@ class CacheSearchTests(unittest.TestCase):
             time.sleep(0.01)
         self.assertEqual([], window.local_jobs)
         self.assertEqual(1, dialog.matches.topLevelItemCount())
-        self.assertIn('Please enable AUTOPAY.', dialog.preview.toPlainText())
+        self.assertIn('<span>"AUTOPAY" = on</span>', dialog.preview.toPlainText())
+        self.assertNotIn('&amp;', dialog.preview.toPlainText())
         self.assertIn('Matches in 1 of 1 files searched', dialog.status.text())

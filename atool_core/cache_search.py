@@ -1,6 +1,7 @@
 """Search the text artifacts in an OCCS CLI export without contacting Comms."""
 from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
+from html import unescape
 import json
 import os
 from pathlib import Path
@@ -138,8 +139,10 @@ def _match_lines(lines, pattern, cancelled):
         if match:
             count += 1
             if len(preview) < 5:
-                start = max(0, match.start() - 50)
-                excerpt = line.rstrip('\r\n')
+                # Measure the match position in the decoded preview before clipping.
+                offset = len(unescape(line[:match.start()]))
+                start = max(0, offset - 50)
+                excerpt = unescape(line.rstrip('\r\n'))
                 end = min(len(excerpt), start + 240)
                 preview.append((number, ('…' if start else '') + excerpt[start:end] + ('…' if end < len(excerpt) else '')))
     return count, tuple(preview)
