@@ -1,4 +1,4 @@
-"""Resource downloads and cached document model actions."""
+"""Resource cache and document model actions."""
 from __future__ import annotations
 
 import copy
@@ -10,15 +10,7 @@ from PySide6.QtCore import QProcess, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QApplication, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QLabel, QLineEdit, QVBoxLayout
 
-RESOURCE_TYPES = (
-    ('Package', 'get-package', 'list-packages', 'packages'),
-    ('Style', 'get-style', 'list-styles', 'styles'),
-    ('Layout', 'get-layout', 'list-layouts', 'layouts'),
-    ('Content', 'get-content', 'list-contents', 'contents'),
-    ('Font', 'get-font', 'list-fonts', 'fonts'),
-    ('Document', 'get-document', 'list-documents', 'documents'),
-    ('Chart', 'get-chart', 'list-charts', 'charts'),
-)
+from atool_core.resource_cache import RESOURCE_TYPES
 
 
 def canonical_resource_type(value):
@@ -102,6 +94,7 @@ class ResourceModelActions:
         menu.addAction(self.cancel_download_all_action)
         self.cancel_download_all_action.setEnabled(False)
         menu.addSeparator()
+        menu.addAction(self.action('Search...', self.search_comms_cache))
         menu.addAction(self.action('Compare Versions…', self.compare_versions))
         menu = self.menuBar().addMenu('&Model')
         self.model_actions = {}
@@ -133,6 +126,19 @@ class ResourceModelActions:
     def open_resource_download(self, *, single=False):
         self.resource_dialog = ResourceDialog(self, single)
         self.resource_dialog.show()
+
+    def search_comms_cache(self):
+        from .cache_search import CacheSearchDialog
+        dialog = getattr(self, 'cache_search_dialog', None)
+        if dialog is None:
+            dialog = self.cache_search_dialog = CacheSearchDialog(self)
+            dialog.finished.connect(self.cache_search_closed)
+        dialog.show()
+        dialog.raise_()
+        dialog.activateWindow()
+
+    def cache_search_closed(self, _result):
+        self.cache_search_dialog = None
 
     def compare_versions(self, resource_type='Content', name='', version=''):
         from .resource_compare import ResourceCompareDialog

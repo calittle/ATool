@@ -1,5 +1,19 @@
 # ATool Release Notes
 
+## v2.9.0
+
+Changes since the published v2.8.3 release (`bbc16ba`).
+
+- Open **Resources → Search...** to find words and phrases in downloaded Comms
+  resources without leaving ATool or signing in to Comms. Search JSON and text
+  bodies across resource types, or narrow the search by type and item name.
+  For example, search Content bodies for the whole word `autopay` in items
+  whose names match `*oval*`. **Match case** and **Text bodies only** let you
+  refine the search.
+- Search the highest cached version of each resource by default, or clear
+  **Latest version only** to include older versions. Results show the resource,
+  version, cache path, and matching lines so you can locate the source.
+
 ## v2.8.3
 
 Changes since the published v2.8.2 release (`69f5bc7`).

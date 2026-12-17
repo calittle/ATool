@@ -633,6 +633,25 @@ selected resource's Comms session, including the environment used by Config
 Objects. Progress, errors, and cancellation use the existing resource-download
 operation window. Select one resource row at a time.
 
+### Search the Comms cache
+
+Open **Resources → Search...** and enter a word or phrase. ATool
+searches the downloaded JSON records and text blobs in your **Comms Cache
+Folder**. Use **Browse…** to search a different export.
+
+For example, to find Content bodies that contain `autopay`, choose **Content**,
+enable **Whole words** and **Text bodies only**, and click **Search**. Enter
+`*oval*` in **Item name** to limit the search to names containing “oval”.
+The name filter ignores case and matches the full name. Use `*` for any
+number of characters and `?` for one character. **Match case** controls how
+the search matches the word or phrase inside each file. **Latest version only** is
+on by default and uses the highest version identifier available for each
+resource, so version 1.10 follows 1.9. Turn it off to include older versions.
+That also includes chart attachments stored without a version identifier.
+
+Select a result to see its cache path and the first five matching lines. ATool
+reads the local export without signing in to Comms.
+
 ### Compare resource versions
 
 Open **Resources → Compare Versions…**, use **Compare Versions…** in Content

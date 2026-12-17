@@ -3,10 +3,16 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 
-SINGLE_RESOURCE_COMMANDS = frozenset({
-    'get-package', 'get-style', 'get-layout', 'get-content',
-    'get-font', 'get-document', 'get-chart',
-})
+RESOURCE_TYPES = (
+    ('Package', 'get-package', 'list-packages', 'packages'),
+    ('Style', 'get-style', 'list-styles', 'styles'),
+    ('Layout', 'get-layout', 'list-layouts', 'layouts'),
+    ('Content', 'get-content', 'list-contents', 'contents'),
+    ('Font', 'get-font', 'list-fonts', 'fonts'),
+    ('Document', 'get-document', 'list-documents', 'documents'),
+    ('Chart', 'get-chart', 'list-charts', 'charts'),
+)
+SINGLE_RESOURCE_COMMANDS = frozenset(command for _, command, _, _ in RESOURCE_TYPES)
 
 
 class ResourceDownload:
