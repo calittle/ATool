@@ -13,7 +13,7 @@ from PySide6.QtWidgets import QAbstractItemView, QComboBox, QDialog, QFormLayout
 
 from .session import PackageSession, read_json
 from .workflow_dialog import WorkflowDialog
-from .shared_packages import SharedPackages, bundle_paths, manifest, names
+from .shared_packages import SharedPackages, bundle_hashes, bundle_paths, manifest, names
 
 
 class SharedPicker(WorkflowDialog):
@@ -65,9 +65,11 @@ class SharedPicker(WorkflowDialog):
         row.addWidget(retrieve)
         retrieve.clicked.connect(self.retrieve)
         self.open_button=QPushButton('Copy To…' if copy_to else 'Unlock…' if unlock else 'Open…')
+        self.selection_buttons = [self.open_button]
         row.addWidget(self.open_button)
         if not unlock and not copy_to:
             edit,testing=QPushButton('Open for Edit'),QPushButton('Open Testing Copy')
+            self.selection_buttons.extend((edit, testing))
             row.addWidget(edit)
             row.addWidget(testing)
             edit.clicked.connect(lambda:self.select('edit'))
@@ -85,6 +87,8 @@ class SharedPicker(WorkflowDialog):
             refresh.setAutoDefault(False)
             self.open_button.setDefault(True)
             self.tree.currentItemChanged.connect(self.update_copy_selection)
+        else:
+            self.tree.currentItemChanged.connect(self.update_open_selection)
         self.show_page(self.selection_page)
         self.refresh()
         if copy_to:
@@ -111,6 +115,7 @@ class SharedPicker(WorkflowDialog):
             entries=self.workspace.shared_store().entries()
         except (OSError,ValueError) as error:
             self.status.setText(str(error))
+            self.apply_filter()
             return
         for entry in entries:
             if self.copy_to and names(self.source_session.bundle['manifest']) == (entry['package_name'], entry['version_name']):
@@ -121,14 +126,20 @@ class SharedPicker(WorkflowDialog):
             publication=entry.get('publication',{})
             owner=publication.get('owner',{})
             lock_owner=lock.get('owner',{}) if lock else {}
-            status=entry.get('unavailable_reason') or ('Locked: '+str(lock_owner.get('displayName') or lock_owner.get('user') or '(unknown)') if lock else 'Available')
+            unavailable = entry.get('unavailable_reason')
+            status=unavailable or ('Locked: '+str(lock_owner.get('displayName') or lock_owner.get('user') or '(unknown)') if lock else 'Available')
             item=QTreeWidgetItem([entry['package_name'],entry['version_name'],str(publication.get('publishedAt') or entry['manifest'].get('createdAt') or ''),
                 str(owner.get('displayName') or owner.get('user') or ''),status])
             item.setData(0,Qt.ItemDataRole.UserRole,entry)
-            if self.copy_to and (lock is not None or entry.get('unavailable_reason')):
+            if self.copy_to and (lock is not None or unavailable):
                 item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEnabled & ~Qt.ItemFlag.ItemIsSelectable)
+            unavailable_tip = (
+                f'{unavailable}\n\n'
+                'Check that all required files are present in the shared package folder.\n'
+                'Once sync is up to date, click Refresh.'
+            ) if unavailable else ''
             for column in range(5):
-                item.setToolTip(column,item.text(column))
+                item.setToolTip(column, unavailable_tip or item.text(column))
             self.tree.addTopLevelItem(item)
         if self.copy_to:
             self.target_package.blockSignals(True)
@@ -191,12 +202,25 @@ class SharedPicker(WorkflowDialog):
             item.setHidden((bool(package) and item.text(0)!=package) or query not in ' '.join(item.text(column) for column in range(5)).casefold())
         if self.copy_to:
             self.update_copy_selection()
+        else:
+            self.update_open_selection()
 
-    def select(self,mode):
+    def selected_entry(self):
         item=self.tree.currentItem()
         if not item or item.isHidden() or not item.flags() & Qt.ItemFlag.ItemIsEnabled:
-            return
+            return None
         entry=item.data(0,Qt.ItemDataRole.UserRole)
+        return entry if self.unlock or not entry['unavailable_reason'] else None
+
+    def update_open_selection(self, *_):
+        enabled = self.selected_entry() is not None
+        for button in self.selection_buttons:
+            button.setEnabled(enabled)
+
+    def select(self,mode):
+        entry = self.selected_entry()
+        if entry is None:
+            return
         if self.copy_to:
             self.review_copy(entry)
             return
@@ -428,9 +452,11 @@ class SharedPackageActions:
             return False
         store=self.shared_store()
         try:
-            entry=store.entry(entry['package_dir'])
-            if not entry or entry['unavailable_reason']:
+            entry=store.entry(entry['package_dir'], include_incomplete=True)
+            if not entry:
                 raise ValueError('This shared package version is unavailable.')
+            if entry['unavailable_reason']:
+                raise ValueError(entry['unavailable_reason'] + '\n\nCheck shared folder sync, then click Refresh. You can also retrieve the package from Comms using Get to Local.')
             lock=entry.get('lock')
             if mode!='testing' and lock and not store.owned(lock,store.owner):
                 if QMessageBox.question(self,'Open Shared Package','This version is locked by another user. Open a local testing copy?',QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)!=QMessageBox.StandardButton.Yes:
@@ -441,6 +467,7 @@ class SharedPackageActions:
                 if resume and QMessageBox.question(self,'Resume Shared Edit',f'Resume your existing local edit copy?\n\n{resume}',QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)==QMessageBox.StandardButton.Yes:
                     if self.current_bundle_dir() and self.current_bundle_dir().resolve()==resume.resolve():
                         return True
+                    bundle_hashes(resume)
                     return self.open_package(resume)
             if mode is None:
                 mode='edit' if QMessageBox.question(self,'Open Shared Package','Lock this version for edit? Choose No to open a testing copy.',QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)==QMessageBox.StandardButton.Yes else 'testing'

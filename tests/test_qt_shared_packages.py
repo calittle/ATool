@@ -44,6 +44,30 @@ class SharedPackageTests(unittest.TestCase):
         at.write_text(json.dumps(json_object(at), indent=8))
         self.assertTrue(self.store.matches(local, self.entry['package_dir']))
 
+    def test_listing_keeps_incomplete_versions_visible_until_sync_recovers(self):
+        target = self.copy_target()
+        current = self.entry['published_dir']
+        manifest_file = current / 'occs-package.json'
+        conflict = current / 'occs-package-clittle-mac.json'
+        manifest_file.rename(conflict)
+        entries = self.store.entries()
+        self.assertEqual([self.entry['package_dir'], target['package_dir']],
+                         [entry['package_dir'] for entry in entries])
+        self.assertIn('occs-package.json', entries[0]['unavailable_reason'])
+        self.assertFalse(entries[1]['unavailable_reason'])
+        with self.assertRaisesRegex(ValueError, 'Missing shared package file'):
+            self.store.publish(self.original, initial=True)
+        self.assertTrue(conflict.is_file())
+        self.assertFalse(manifest_file.exists())
+
+        conflict.rename(manifest_file)
+        master = current / 'version-master.json'
+        master_bytes = master.read_bytes()
+        master.unlink()
+        self.assertIn(master.name, self.store.entries()[0]['unavailable_reason'])
+        master.write_bytes(master_bytes)
+        self.assertFalse(self.store.entries()[0]['unavailable_reason'])
+
     def copy_target(self):
         import shutil
         target = self.root / 'target'
@@ -907,6 +931,47 @@ class SharedPackageInterfaceTests(unittest.TestCase):
         self.assertFalse(window.save_action.isEnabled())
         self.assertFalse(window.map_action.isEnabled())
         self.assertFalse(window.shared_store().lock_path(self.entry['package_dir']).exists())
+
+    def test_picker_disables_open_actions_until_package_is_complete(self):
+        current = self.entry['published_dir']
+        master = current / 'version-master.json'
+        saved = master.read_bytes()
+        master.unlink()
+        self.window.show_shared_packages()
+        picker = self.window.shared_picker
+        self.addCleanup(picker.close)
+
+        item = picker.tree.currentItem()
+        self.assertIn(master.name, item.text(4))
+        for column in range(picker.tree.columnCount()):
+            tooltip = item.toolTip(column)
+            self.assertIn(master.name, tooltip)
+            self.assertIn('shared package folder', tooltip)
+            self.assertIn('click Refresh', tooltip)
+        self.assertTrue(all(not button.isEnabled() for button in picker.selection_buttons))
+        with patch.object(self.window, 'open_shared_entry') as open_entry:
+            for mode in (None, 'edit', 'testing'):
+                picker.select(mode)
+        open_entry.assert_not_called()
+
+        menu = self.window.context_menus.tree_menu(picker.tree, item)
+        self.addCleanup(menu.deleteLater)
+        actions = {action.text(): action for action in menu.actions()}
+        self.assertFalse(actions['Download to Cache'].isEnabled())
+        self.assertFalse(actions['Compare Versions…'].isEnabled())
+        self.assertTrue(actions['Copy Folder Path'].isEnabled())
+        self.assertTrue(actions['Refresh'].isEnabled())
+
+        master.write_bytes(saved)
+        picker.refresh()
+        self.assertEqual('Available', picker.tree.currentItem().text(4))
+        self.assertEqual('Available', picker.tree.currentItem().toolTip(4))
+        self.assertTrue(all(button.isEnabled() for button in picker.selection_buttons))
+        menu = self.window.context_menus.tree_menu(picker.tree, picker.tree.currentItem())
+        self.addCleanup(menu.deleteLater)
+        actions = {action.text(): action for action in menu.actions()}
+        self.assertTrue(actions['Download to Cache'].isEnabled())
+        self.assertTrue(actions['Compare Versions…'].isEnabled())
 
     def test_picker_testing_copy_session_restore_and_cleanup_dialog(self):
         from PySide6.QtWidgets import QMessageBox

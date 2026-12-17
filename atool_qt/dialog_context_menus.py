@@ -35,6 +35,7 @@ def populate_dialog_tree(menu, tree, item):
     kind = type(dialog).__name__
     value = item.data(0, ROLE) if item else None
     workspace = getattr(dialog, 'workspace', None)
+    shared_unavailable = kind == 'SharedPicker' and isinstance(value, dict) and bool(value.get('unavailable_reason'))
     if item and workspace:
         target = None
         if kind in ('CatalogDialog', 'PackagePicker') and isinstance(value, dict):
@@ -49,7 +50,8 @@ def populate_dialog_tree(menu, tree, item):
             target = (value.get('resource_type'), value.get('resource_name'))
         if target:
             options = {'session_alias': dialog.session_alias} if hasattr(dialog, 'session_alias') else {}
-            download_to_cache_action(menu, workspace, *target, len(tree.selectedItems()) == 1, **options)
+            download_to_cache_action(menu, workspace, *target,
+                                     len(tree.selectedItems()) == 1 and not shared_unavailable, **options)
             if kind == 'ConfigObjectsDialog' and target[0] and target[1]:
                 copy_action(menu, 'Copy Name', target[1])
     if item and workspace and hasattr(workspace, 'compare_versions'):
@@ -58,7 +60,9 @@ def populate_dialog_tree(menu, tree, item):
         elif kind == 'VersionPicker':
             command(menu, 'Compare Versions…', lambda: workspace.compare_versions('Package', dialog.package, item.text(0)))
         elif kind == 'SharedPicker' and isinstance(value, dict) and value.get('package_name'):
-            command(menu, 'Compare Versions…', lambda: workspace.compare_versions('Package', value['package_name'], value.get('version_name', '')))
+            command(menu, 'Compare Versions…',
+                    lambda: workspace.compare_versions('Package', value['package_name'], value.get('version_name', '')),
+                    not shared_unavailable)
     if kind == 'CatalogDialog':
         command(menu, 'Associate' if dialog.associate_name else 'Add', dialog.accept_selection,
                 item is not None and dialog.add_button.isEnabled())

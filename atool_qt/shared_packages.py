@@ -85,14 +85,25 @@ def bundle_paths(root, value):
     return result
 
 
+def required_bundle_keys(value):
+    keys = ('manifest', 'assemblyTemplate', 'versionMaster')
+    declared = value.get('files')
+    if isinstance(declared, dict) and declared.get('documentAssociations'):
+        keys += ('documentAssociations',)
+    return keys
+
+
 def bundle_hashes(root, value=None, *, portable=False):
     value = value or manifest(root)
     paths = bundle_paths(root, value)
+    required = required_bundle_keys(value)
     hashes = {}
     for key, path in paths.items():
-        if key == 'documentAssociations' and not path.exists():
+        if key not in required and not path.exists():
             continue
         data = json.loads(retry_shared_operation(lambda: path.read_text(encoding='utf-8-sig'), 'read package file'))
+        if not isinstance(data, dict):
+            raise ValueError(f'Expected a JSON object in {path}')
         if portable and key == 'manifest':
             data = copy.deepcopy(data)
             data.pop('bundlePath', None)
@@ -119,10 +130,12 @@ def copy_bundle_files(source_root, target_root):
     declared = copied.get('files')
     declared = dict(declared) if isinstance(declared, dict) else {}
     for key, source in sources.items():
+        if key == 'documentAssociations' and not source.exists():
+            continue
         relative = Path(FILES[key]) if relocate or key == 'manifest' else source.relative_to(source_root)
         if key in declared or relocate:
             declared[key] = relative.as_posix()
-        if key == 'manifest' or (key == 'documentAssociations' and not source.exists()):
+        if key == 'manifest':
             continue
         target = target_root / relative
         retry_shared_operation(lambda: target.parent.mkdir(parents=True, exist_ok=True), 'create package copy folder')
@@ -162,23 +175,41 @@ class SharedPackages:
             raise ValueError('Package manifest is missing package or version metadata.')
         return self.shared_dir / 'packages' / segment(package) / segment(version)
 
-    def entry(self, package_dir):
+    def entry(self, package_dir, *, include_incomplete=False):
         package_dir = Path(package_dir)
         published = package_dir / 'published' / 'current'
-        if not (published / FILES['manifest']).is_file():
+        has_manifest = (published / FILES['manifest']).is_file()
+        if not (has_manifest or (include_incomplete and published.parent.is_dir())):
             return None
         value = {}
         error = ''
-        try:
-            value = manifest(published)
-        except ValueError as failure:
-            error = str(failure)
+        if has_manifest:
+            try:
+                value = manifest(published)
+                paths = bundle_paths(published, value)
+                missing = [paths[key].name for key in required_bundle_keys(value)
+                           if key != 'manifest' and not paths[key].is_file()]
+                if missing:
+                    error = 'Missing shared package files (' + ', '.join(missing) + ')'
+            except (OSError, ValueError) as failure:
+                error = str(failure)
+        else:
+            error = 'Missing shared package file (' + FILES['manifest'] + ')'
         lock_path = self.lock_path(package_dir)
-        lock = json_object(lock_path) if lock_path.exists() else None
+        lock = None
+        try:
+            if lock_path.exists():
+                lock = json_object(lock_path)
+        except ValueError as failure:
+            if not include_incomplete:
+                raise
+            error = error or str(failure)
+        publication = json_object(published / 'publication.json', optional=True)
         package, version = names(value)
         return dict(workspace_dir=self.shared_dir, package_dir=package_dir, published_dir=published,
-            package_name=package or package_dir.parent.name, version_name=version or package_dir.name,
-            manifest=value, publication=json_object(published / 'publication.json', optional=True), lock=lock, unavailable_reason=error)
+            package_name=package or str(publication.get('package') or package_dir.parent.name),
+            version_name=version or str(publication.get('version') or package_dir.name),
+            manifest=value, publication=publication, lock=lock, unavailable_reason=error)
 
     def entries(self):
         root = self.shared_dir / 'packages'
@@ -186,7 +217,7 @@ class SharedPackages:
             return []
         return [entry for package in sorted(root.iterdir()) if package.is_dir()
                 for version in sorted(package.iterdir()) if version.is_dir()
-                if (entry := self.entry(version)) is not None]
+                if (entry := self.entry(version, include_incomplete=True)) is not None]
 
     def baseline(self, local, entry, reason):
         return dict(schemaVersion='atool-shared-baseline/v1', capturedAt=timestamp(), reason=reason,
@@ -415,7 +446,11 @@ class SharedPackages:
         local = Path(local)
         value = manifest(local)
         package_dir = Path(package_dir or self.package_dir(value))
-        entry = self.entry(package_dir)
+        published = package_dir / 'published'
+        current = published / 'current'
+        entry = self.entry(package_dir, include_incomplete=current.is_dir())
+        if entry and entry['unavailable_reason']:
+            raise ValueError(entry['unavailable_reason'] + '. Check shared folder sync and retry.')
         if not initial:
             if not entry:
                 raise ValueError('The shared package version no longer exists.')
@@ -432,12 +467,10 @@ class SharedPackages:
             scope=dict(type='package-version', package=names(value)[0], version=names(value)[1]),
             operation=dict(reason=reason, supportsFutureScopes=True), package=names(value)[0], version=names(value)[1],
             owner=self.owner, sourceBundleDir=str(local), sourceManifest={key:value.get(key, {}) for key in ('createdAt', 'bundlePath', 'source', 'sourceHashes')})
-        published = package_dir / 'published'
         retry_shared_operation(lambda: published.mkdir(parents=True, exist_ok=True), 'create shared publication folder')
         stage = Path(tempfile.mkdtemp(prefix='.atool-stage-', dir=published))
         backup = published / ('.atool-previous-' + uuid4().hex)
         history = published / 'history' / (datetime.now().strftime('%Y%m%d_%H%M%S_%f') + '-' + segment(self.owner['user']))
-        current = published / 'current'
         current_replaced = False
         moved_previous = False
         metadata_committed = False

@@ -300,6 +300,44 @@ class PackageDownloadTests(unittest.TestCase):
         self.assertTrue((self.window.shared_package_dir/'published/current/occs-package.json').exists())
         self.assertEqual([], self.errors)
 
+    def test_incomplete_download_cannot_replace_the_active_session(self):
+        window = self.window
+        source = self.make_bundle(self.root / 'incomplete')
+        manifest_file = source / 'occs-package.json'
+        value = json_object(manifest_file)
+        value['files']['documentAssociations'] = 'document-associations.json'
+        manifest_file.write_bytes(encode(value))
+        (source / 'document-associations.json').unlink()
+        active = window.session
+        with patch.object(QMessageBox, 'question') as prompt:
+            for shared in (False, True):
+                with self.assertRaisesRegex(FileNotFoundError, 'document-associations.json'):
+                    window.install_download({'bundlePath': str(source)}, source, shared)
+        prompt.assert_not_called()
+        self.assertIs(active, window.session)
+
+    def test_shared_download_can_open_locally_when_current_is_incomplete(self):
+        window = self.window
+        source = self.make_bundle(self.root / 'downloaded', version='2.0')
+        store = window.shared_store()
+        entry = store.publish(source, initial=True)
+        current = entry['published_dir']
+        manifest_file = current / 'occs-package.json'
+        conflict = current / 'occs-package-clittle-mac.json'
+        manifest_file.rename(conflict)
+
+        with patch.object(window, 'require_shared_sync', return_value=True), \
+             patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes) as prompt:
+            window.install_download({'bundlePath': str(source)}, source, True)
+
+        self.assertIn(str(source), prompt.call_args.args[2])
+        self.assertEqual(source.resolve(), window.current_bundle_dir())
+        self.assertEqual('local', window.shared_mode)
+        self.assertIsNone(window.shared_package_dir)
+        self.assertTrue(conflict.is_file())
+        self.assertFalse(manifest_file.exists())
+        self.assertFalse(store.lock_path(entry['package_dir']).exists())
+
     def test_compact_operation_keeps_failure_details_and_debug_stays_in_activity(self):
         from atool_qt.operations import OperationDialog
         executable = self.root/'failure-cli'

@@ -15,7 +15,7 @@ from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QLineEdit, QMessageB
 from .package_responses import PackageResponses
 from .session import PackageSession
 from .package_guard import session_package_folder
-from .shared_packages import json_object, manifest, names, segment, timestamp
+from .shared_packages import bundle_hashes, json_object, manifest, names, segment, timestamp
 
 
 class PackagePicker(QDialog):
@@ -221,6 +221,7 @@ class PackageDownloadActions:
     def install_download(self,result,requested,shared):
         root=Path(str(result.get('bundlePath') or requested)).expanduser().resolve()
         value=manifest(root)
+        bundle_hashes(root, value)
         session=PackageSession.open(root)
         with ExitStack() as reservations:
             commit=reservations.enter_context(self.package_guard.reserve(session_package_folder(session)))
@@ -241,7 +242,18 @@ class PackageDownloadActions:
             if shared:
                 if not self.require_shared_sync('write this package to the shared folder'):
                     return
-                entry=store.publish(root,initial=True,reason='retrievedFromComms')
+                try:
+                    entry=store.publish(root,initial=True,reason='retrievedFromComms')
+                except (OSError,ValueError) as error:
+                    if QMessageBox.question(
+                        self, 'Shared Package Write Failed',
+                        f'{error}\n\nThe Comms download is available at\n{root}\n\nOpen it locally?',
+                        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                        QMessageBox.StandardButton.Yes,
+                    ) != QMessageBox.StandardButton.Yes:
+                        return
+                    shared=False
+            if shared:
                 local=store.open_copy(entry,'edit')
                 session=PackageSession.open(local)
                 commit=reservations.enter_context(self.package_guard.reserve(session_package_folder(session)))
