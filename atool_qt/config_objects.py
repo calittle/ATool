@@ -6,6 +6,7 @@ from .resource_actions import canonical_resource_type
 from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QHBoxLayout, QLabel, QLineEdit,
                               QPushButton, QTabWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout)
 
+from .configuration import config_is_closed
 from .grids import configure_grid
 
 
@@ -59,6 +60,8 @@ class ConfigObjectsDialog(QDialog):
         self.status.setText('Loading objects, registry changes, and dependencies. Large configs can take several minutes.')
         args = ['preflight', '--config-id', self.config['id'], '--list-attached', '--deep', '--show-blockers',
                 '--output', self.report_folder.name, '--timeout', str(self.workspace.comms.settings.timeout_ms)]
+        if config_is_closed(self.config):
+            args.append('--include-closed')
         if self.session_alias:
             args += ['--session', self.session_alias]
 

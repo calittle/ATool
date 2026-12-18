@@ -110,6 +110,51 @@ class ConfigObjectsTests(unittest.TestCase):
             picker.objects_button.click()
         viewer.assert_called_once_with(self.workspace, self.config, 'np', parent=picker)
 
+    def test_include_closed_refreshes_list_and_allows_object_scan(self):
+        self.workspace.lockouts = lambda: type('Locks', (), {'read': lambda self: {'locked_config_ids': []}})()
+        self.workspace.config_is_locked = lambda identity: False
+        closed = {'id': '440', 'shortName': 'Archived', 'status': 'Closed'}
+        picker = ConfigPicker(self.workspace, [self.config], 'list', 'np')
+        self.addCleanup(picker.close)
+        self.assertFalse(picker.include_closed.isChecked())
+        picker.search.setText('Archived')
+        self.assertEqual(picker.tree.topLevelItemCount(), 0)
+        picker.include_closed.click()
+        args = self.calls[-1]['args']
+        self.assertEqual(args[0], 'list-configs')
+        self.assertEqual(args[args.index('--session') + 1], 'np')
+        self.assertIn('--include-closed', args)
+        self.complete({'configs': [self.config, closed]})
+        self.assertTrue(picker.include_closed.isChecked())
+        self.assertEqual(picker.tree.topLevelItemCount(), 1)
+        picker.tree.setCurrentItem(picker.tree.topLevelItem(0))
+        self.assertEqual(picker.current()['id'], '440')
+        self.assertFalse(picker.submit_button.isEnabled())
+        self.assertFalse(picker.lock_button.isEnabled())
+        picker.objects_button.click()
+        self.addCleanup(self.workspace.config_objects_dialog.close)
+        args = self.calls[-1]['args']
+        self.assertEqual(args[0], 'preflight')
+        self.assertEqual(args[args.index('--config-id') + 1], '440')
+        self.assertEqual(args[args.index('--session') + 1], 'np')
+        self.assertIn('--include-closed', args)
+        self.complete({'session': {'alias': 'np'}, 'results': [{
+            'configurationId': '440', 'attachedRows': [{'name': 'Archived package'}],
+            'registryChanges': [], 'deepChains': [],
+        }]})
+        self.assertEqual(self.workspace.config_objects_dialog.objects.topLevelItem(0).text(1), 'Archived package')
+        picker.include_closed.click()
+        self.assertEqual(picker.tree.topLevelItemCount(), 0)
+        self.assertIsNone(picker.current())
+        self.assertFalse(picker.objects_button.isEnabled())
+        picker.search.clear()
+        self.assertEqual(picker.tree.topLevelItemCount(), 1)
+        picker.include_closed.click()
+        self.calls[-1]['on_failure']('List request failed.')
+        self.assertFalse(picker.include_closed.isChecked())
+        self.assertEqual(picker.tree.topLevelItemCount(), 1)
+        self.assertIn('List request failed.', picker.status.text())
+
     def test_closing_objects_returns_to_existing_list_without_reloading(self):
         self.workspace.lockouts = lambda: type('Locks', (), {'read': lambda self: {'locked_config_ids': []}})()
         self.workspace.config_is_locked = lambda identity: False

@@ -1033,15 +1033,19 @@ Packages...`.
 
 ## Config Objects
 
-In `Config -> List`, select a configuration and click **View Objects** for a
-read-only preflight scan in that list's Comms environment. Search the attached
+In `Config -> List`, check **Include closed configurations** to refresh the list
+with closed configurations. The checkbox starts unchecked. Select an open or
+closed configuration and click **View Objects** for a read-only preflight scan in
+that list's Comms environment. Search the attached
 objects, registry changes (including standalone fonts and styles), and
 package/document/layout dependencies with their owning configurations.
 Large scans can take several minutes; cancel the operation or close the viewer
 to stop it. **Refresh** runs a new scan. Viewing objects is also available for
 locked configurations.
 
-This requires OCCS CLI preflight support for `--session` and `--json`.
+This requires OCCS CLI preflight support for `--session` and `--json`. Viewing
+closed configurations also requires `--include-closed` support in the CLI's
+`list-configs` and `preflight` commands.
 
 ## Config Locks And Lockouts
 

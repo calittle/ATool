@@ -10,9 +10,9 @@ from zoneinfo import ZoneInfo, available_timezones
 
 from .grids import configure_grid
 
-from PySide6.QtCore import QDate, QTime, Qt
+from PySide6.QtCore import QDate, QSignalBlocker, QTime, Qt
 from PySide6.QtGui import QColor
-from PySide6.QtWidgets import (QComboBox, QDateEdit, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout,
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDateEdit, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout,
     QLabel, QLineEdit, QMessageBox, QPushButton, QSpinBox, QTimeEdit, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 from .storage import write_files
 from .comms_login import login_args, saved_login_targets
@@ -31,10 +31,21 @@ def config_label(config):
     return str(config.get('shortName') or config.get('name') or '').strip()
 
 
+def config_is_closed(config):
+    return config.get('status', '').casefold() == 'closed'
+
+
 def filtered_configs(configs, pattern=''):
     expression = re.compile(pattern) if pattern else None
-    return [config for config in configs if config['status'].casefold() != 'closed' and
+    return [config for config in configs if not config_is_closed(config) and
             (not expression or expression.search(' '.join(config.get(key, '') for key in ('shortName', 'name', 'id'))))]
+
+
+def list_configs_args(settings, alias):
+    args = ['list-configs', '--timeout', str(settings.timeout_ms)]
+    if alias:
+        args += ['--session', alias]
+    return args
 
 
 class ConfigLockouts:
@@ -208,7 +219,7 @@ class ConfigPicker(WorkflowDialog):
     def __init__(self, workspace, configs, mode, session_alias):
         super().__init__(workspace)
         self.workspace, self.configs, self.mode, self.session_alias = workspace, configs, mode, session_alias
-        self.setWindowTitle({'set': 'Set Active Config', 'list': 'Open Configurations', 'close': 'Close Config'}[mode])
+        self.setWindowTitle({'set': 'Set Active Config', 'list': 'List Configurations', 'close': 'Close Config'}[mode])
         if mode == 'close':
             self.setWindowModality(Qt.WindowModality.WindowModal)
         self.resize(1050 if mode == 'list' else 660, 480 if mode == 'list' else 240)
@@ -220,13 +231,18 @@ class ConfigPicker(WorkflowDialog):
         if mode == 'list':
             self.search = QLineEdit()
             self.search.setPlaceholderText('Filter configurations')
-            layout.addWidget(self.search)
+            filters = QHBoxLayout()
+            filters.addWidget(self.search, 1)
+            self.include_closed = QCheckBox('Include closed configurations')
+            filters.addWidget(self.include_closed)
+            layout.addLayout(filters)
             self.tree = QTreeWidget()
             self.tree.setHeaderLabels(['Lock', 'Short name', 'Name', 'Description', 'Status', 'Effective at'])
             configure_grid(self.tree)
             self.tree.setRootIsDecorated(False)
             layout.addWidget(self.tree, 1)
             self.search.textChanged.connect(self.populate)
+            self.include_closed.toggled.connect(self.refresh_closed_configs)
             self.tree.currentItemChanged.connect(self.update_controls)
         else:
             self.picker = QComboBox()
@@ -278,6 +294,27 @@ class ConfigPicker(WorkflowDialog):
         config = self.picker.currentData()
         return config if config and self.picker.currentText() == config_label(config) else None
 
+    def refresh_closed_configs(self, checked):
+        if not checked:
+            self.populate()
+            return
+        # Keep the previous filter until the request succeeds, including on cancellation.
+        with QSignalBlocker(self.include_closed):
+            self.include_closed.setChecked(False)
+        args = list_configs_args(self.workspace.comms.settings, self.session_alias) + ['--include-closed']
+
+        def complete(result):
+            with QSignalBlocker(self.include_closed):
+                self.include_closed.setChecked(True)
+            self.status.setText(f'Session: {self.session_label}')
+            self.set_configs(normalize_configs(result.value))
+
+        def failed(message):
+            self.status.setText(f'Could not load closed configurations.\n{message}')
+
+        self.workspace.run_comms_operation('Load Closed Configurations', args, complete, require_json=True,
+                                           on_failure=failed, host=self)
+
     def populate(self, *_):
         previous = self.current()
         self.tree.clear()
@@ -291,23 +328,25 @@ class ConfigPicker(WorkflowDialog):
                 return (1, int(config['id']))
             except ValueError:
                 return (0, config['id'].casefold())
-        for config in sorted(self.configs, key=key, reverse=True):
+        configs = self.configs if self.include_closed.isChecked() else filtered_configs(self.configs)
+        for config in sorted(configs, key=key, reverse=True):
             if self.search.text().strip().casefold() not in ' '.join(config.values()).casefold():
                 continue
             item = QTreeWidgetItem(['Locked' if config['id'].casefold() in locked else '', *[config[key] for key in ('shortName', 'name', 'description', 'status', 'effectiveAt')]])
             item.setData(0, Qt.ItemDataRole.UserRole, config)
             self.tree.addTopLevelItem(item)
-            if config == previous:
+            if previous and config['id'] == previous['id']:
                 self.tree.setCurrentItem(item)
         self.update_controls()
 
     def update_controls(self, *_):
         config = self.current()
-        self.submit_button.setEnabled(bool(config))
+        can_close = bool(config) and not config_is_closed(config)
+        self.submit_button.setEnabled(can_close)
         if self.lock_button:
             self.objects_button.setEnabled(bool(config))
-            self.lock_button.setEnabled(bool(config))
-            if config:
+            self.lock_button.setEnabled(can_close)
+            if can_close:
                 try:
                     locked = self.workspace.config_is_locked(config['id'])
                     self.lock_button.setText('Unlock Configuration' if locked else 'Lock Configuration')
@@ -340,6 +379,8 @@ class ConfigPicker(WorkflowDialog):
         if self.mode == 'set':
             if config and self.workspace.set_active_config(config):
                 self.accept()
+            return
+        if config and config_is_closed(config):
             return
         # The standalone Close dialog uses the short name, as in the original;
         # the configurations list uses its numeric id.
@@ -483,9 +524,7 @@ class ConfigurationActions:
     def load_configs(self, mode):
         alias = self.comms.settings.get('config_source_session_alias', 'np') if mode == 'close' else self.comms.settings.get('session_alias') or ''
         alias = alias or saved_login_targets()[1]
-        args = ['list-configs', '--timeout', str(self.comms.settings.timeout_ms)]
-        if alias:
-            args += ['--session', alias]
+        args = list_configs_args(self.comms.settings, alias)
         dialog = None
         if mode == 'close':
             dialog = ConfigPicker(self, [], mode, alias)
