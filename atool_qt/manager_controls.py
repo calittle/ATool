@@ -1,7 +1,8 @@
 """Manager toolbar behavior and context-sensitive control states."""
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QApplication, QInputDialog
+from PySide6.QtWidgets import QApplication, QDialog, QInputDialog
 from .data_queries import DataQueries
+from .package_documents import document_item_name
 
 
 class ManagerControlActions:
@@ -49,19 +50,29 @@ class ManagerControlActions:
 
         if self.package_busy():
             return
-        record = self.selected_record('documents') or {}
-        association = record.get('association') or {}
-        short_name = association.get('documentShortName') or record.get('name', '')
+        document_name = ''
         if choose_document:
-            document, accepted = QInputDialog.getText(
-                self, 'Edit Document Styles', 'Document short name or UUID', text=short_name,
-            )
+            tree = self.documents.tree
+            selected = tree.selectedItems()
+            current = tree.currentItem()
+            item = current if current in selected else next(iter(selected), None)
+            prompt = QInputDialog(self)
+            prompt.setWindowTitle('Edit Document Styles')
+            prompt.setLabelText('Document short name or UUID')
+            prompt.setTextValue(document_item_name(item) if item is not None else '')
+            prompt.setMinimumWidth(400)
+            accepted = prompt.exec() == QDialog.DialogCode.Accepted
+            document = prompt.textValue()
+            prompt.deleteLater()
             if not accepted:
                 return
         else:
-            document = association.get('documentConfigUuid') or short_name
+            record = self.selected_record('documents') or {}
+            association = record.get('association') or {}
+            document_name = association.get('documentShortName') or record.get('name', '')
+            document = association.get('documentConfigUuid') or document_name
         if document.strip():
-            dialog = DocumentStylesDialog(self, document.strip())
+            dialog = DocumentStylesDialog(self, document.strip(), document_name=document_name)
             dialog.exec()
             dialog.deleteLater()
 

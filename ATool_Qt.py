@@ -18,8 +18,9 @@ def main() -> int:
     set_windows_app_id()
     try:
         from PySide6.QtGui import QIcon
-        from PySide6.QtCore import QLoggingCategory
+        from PySide6.QtCore import QLoggingCategory, QTimer
         from PySide6.QtWidgets import QApplication
+        from atool_qt.release_updates import check_for_updates
         from atool_qt.window import WorkspaceWindow
     except ModuleNotFoundError as error:
         if error.name == "PySide6":
@@ -42,6 +43,7 @@ def main() -> int:
             args.data = None
     if args.data:
         window.map_file(args.data)
+    QTimer.singleShot(0, window, lambda: check_for_updates(window))
     return app.exec()
 
 

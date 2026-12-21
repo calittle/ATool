@@ -2,16 +2,17 @@
 import json
 import tempfile
 from pathlib import Path
+from uuid import UUID
 
 from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtWidgets import (
-    QComboBox, QDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox,
-    QPushButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout,
+    QComboBox, QDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget,
+    QListWidgetItem, QMessageBox, QPushButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout,
 )
 
 
 class DocumentStylesDialog(QDialog):
-    def __init__(self, workspace, document):
+    def __init__(self, workspace, document, *, document_name=''):
         super().__init__(workspace)
         self.workspace = workspace
         self.document = document
@@ -22,8 +23,13 @@ class DocumentStylesDialog(QDialog):
         self.baseline = None
         self.catalog = {}
         self.busy = False
-        self.setWindowTitle('Document Styles — ' + document)
-        self.resize(700, 460)
+        if not document_name:
+            try:
+                UUID(document)
+            except ValueError:
+                document_name = document
+        self.setWindowTitle(f'Document Styles — {document_name}' if document_name else 'Document Styles')
+        self.resize(820, 520)
         layout = QVBoxLayout(self)
         form = QFormLayout()
         self.versions = QComboBox()
@@ -33,14 +39,29 @@ class DocumentStylesDialog(QDialog):
         self.tree = QTreeWidget()
         self.tree.setHeaderLabels(['Style', 'Class'])
         self.tree.setRootIsDecorated(False)
-        self.tree.setColumnWidth(0, 325)
-        layout.addWidget(self.tree, 1)
+        self.tree.setColumnWidth(0, 230)
+        associations = QVBoxLayout()
+        associations.addWidget(QLabel('Assigned styles'))
+        associations.addWidget(self.tree)
+
+        self.style_filter = QLineEdit()
+        self.style_filter.setPlaceholderText('Filter styles…')
+        self.style_filter.setAccessibleName('Filter available styles')
+        self.style_filter.setClearButtonEnabled(True)
+        self.picker = QListWidget()
+        self.picker.setAccessibleName('Available styles')
+        self.picker.setUniformItemSizes(True)
+        available = QVBoxLayout()
+        available.addWidget(QLabel('Available styles'))
+        available.addWidget(self.style_filter)
+        available.addWidget(self.picker)
+
+        lists = QHBoxLayout()
+        lists.addLayout(associations, 1)
+        lists.addLayout(available, 1)
+        layout.addLayout(lists, 1)
 
         form = QFormLayout()
-        self.picker = QComboBox()
-        self.picker.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-        self.picker.setMinimumContentsLength(20)
-        form.addRow('Available styles', self.picker)
         self.class_name = QLineEdit()
         form.addRow('Selected association class', self.class_name)
         layout.addLayout(form)
@@ -67,7 +88,8 @@ class DocumentStylesDialog(QDialog):
         self.versions.activated.connect(self.load_selection)
         self.tree.currentItemChanged.connect(self.selection_changed)
         self.class_name.textEdited.connect(self.change_class)
-        self.picker.currentIndexChanged.connect(self.update_controls)
+        self.style_filter.textChanged.connect(self.filter_styles)
+        self.picker.itemSelectionChanged.connect(self.update_controls)
         self.load_selection()
 
     @staticmethod
@@ -140,17 +162,39 @@ class DocumentStylesDialog(QDialog):
             self.start('Loading versions and styles', ['styles', self.document, '--catalog'], self.show_versions)
 
     def show_versions(self, result):
-        self.document = result['document']['uuid']
+        document = result['document']
+        self.document = document['uuid']
+        name = document.get('shortName')
+        if name and name.casefold() != self.document.casefold():
+            self.setWindowTitle(f'Document Styles — {name}')
         self.catalog = {row['uuid']: row['shortName'] for row in result['catalog']}
         self.picker.clear()
-        self.picker.addItem('Choose a style…')
         for uuid, name in self.catalog.items():
-            self.picker.addItem(name, uuid)
+            item = QListWidgetItem(name, self.picker)
+            item.setData(Qt.ItemDataRole.UserRole, uuid)
+        self.filter_styles(self.style_filter.text())
         self.versions.clear()
         self.versions.addItem('Choose a version…')
         for row in result['versions']:
             self.versions.addItem(row['shortName'], row['shortName'])
         self.status.setText('Choose a document version.' if result['versions'] else 'This document has no versions.')
+
+    def filter_styles(self, text):
+        query = text.strip().casefold()
+        with QSignalBlocker(self.picker):
+            for index in range(self.picker.count()):
+                item = self.picker.item(index)
+                item.setHidden(query not in item.text().casefold())
+            selected = self.picker.currentItem()
+            if selected is not None and selected.isHidden():
+                self.picker.setCurrentRow(-1)
+        self.update_controls()
+
+    def picked_style(self):
+        item = self.picker.currentItem()
+        if item is not None and item.isSelected() and not item.isHidden():
+            return item.data(Qt.ItemDataRole.UserRole)
+        return None
 
     def show_styles(self, result):
         rows = result['styles']
@@ -180,7 +224,7 @@ class DocumentStylesDialog(QDialog):
             self.update_controls()
 
     def add_style(self):
-        item = self.style_item({'styleUuid': self.picker.currentData(), 'className': ''})
+        item = self.style_item({'styleUuid': self.picked_style(), 'className': ''})
         self.tree.addTopLevelItem(item)
         self.tree.setCurrentItem(item)
         self.class_name.setFocus()
@@ -188,7 +232,7 @@ class DocumentStylesDialog(QDialog):
     def replace_style(self):
         index = self.tree.indexOfTopLevelItem(self.tree.currentItem())
         previous = self.tree.takeTopLevelItem(index).data(0, Qt.ItemDataRole.UserRole)
-        item = self.style_item({**previous, 'styleUuid': self.picker.currentData(), 'shortName': ''})
+        item = self.style_item({**previous, 'styleUuid': self.picked_style(), 'shortName': ''})
         self.tree.insertTopLevelItem(index, item)
         self.tree.setCurrentItem(item)
 
@@ -206,12 +250,13 @@ class DocumentStylesDialog(QDialog):
     def update_controls(self, *_):
         ready = not self.busy and self.baseline is not None
         index = self.tree.indexOfTopLevelItem(self.tree.currentItem())
-        picked = bool(self.picker.currentData())
+        picked = bool(self.picked_style())
         self.versions.setEnabled(not self.busy)
         self.reload_button.setEnabled(not self.busy)
         self.close_button.setEnabled(not self.busy)
         self.tree.setEnabled(ready)
-        self.picker.setEnabled(ready)
+        self.style_filter.setEnabled(not self.busy and bool(self.catalog))
+        self.picker.setEnabled(not self.busy and bool(self.catalog))
         self.add_button.setEnabled(ready and picked)
         self.replace_button.setEnabled(ready and picked and index >= 0)
         self.remove_button.setEnabled(ready and index >= 0)

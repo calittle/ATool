@@ -5,6 +5,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication, QWidget
 
 from atool_qt.document_styles import DocumentStylesDialog
@@ -23,18 +24,24 @@ class DocumentStylesTests(unittest.TestCase):
         workspace.comms = SimpleNamespace(
             settings=SimpleNamespace(get=preferences.get, timeout_ms=12000), submit=submit,
         )
-        dialog = DocumentStylesDialog(workspace, 'Bill')
+        document_uuid = 'a' * 32
+        dialog = DocumentStylesDialog(workspace, document_uuid)
         self.addCleanup(dialog.deleteLater)
+        self.assertEqual(dialog.windowTitle(), 'Document Styles')
 
         def complete(value):
             submit.call_args.args[1](CommandResult(0, '', '', value))
 
-        self.assertEqual(submit.call_args.args[0][:6], ['document', '--session', 'np', 'styles', 'Bill', '--catalog'])
+        self.assertEqual(submit.call_args.args[0][:6], ['document', '--session', 'np', 'styles', document_uuid, '--catalog'])
         complete({
-            'document': {'uuid': 'a' * 32},
+            'document': {'uuid': document_uuid, 'shortName': 'Bill'},
             'versions': [{'uuid': 'version-2', 'shortName': '2.0'}],
-            'catalog': [{'uuid': key, 'shortName': key} for key in 'ABCDE'],
+            'catalog': [{'uuid': key, 'shortName': key} for key in 'ABCDE'] + [
+                {'uuid': f'other-{index}', 'shortName': f'Other Style {index}'}
+                for index in range(100)
+            ],
         })
+        self.assertEqual(dialog.windowTitle(), 'Document Styles — Bill')
         dialog.versions.setCurrentIndex(1)
         dialog.versions.activated.emit(1)
         self.assertEqual(submit.call_args.args[0][:6], ['document', '--session', 'np', 'styles', 'a' * 32, '2.0'])
@@ -46,10 +53,22 @@ class DocumentStylesTests(unittest.TestCase):
         dialog.tree.setCurrentItem(dialog.tree.topLevelItem(1))
         dialog.remove_button.click()
         dialog.tree.setCurrentItem(dialog.tree.topLevelItem(0))
-        dialog.picker.setCurrentIndex(dialog.picker.findData('D'))
+        dialog.style_filter.setText('d')
+        visible = [dialog.picker.item(index) for index in range(dialog.picker.count())
+                   if not dialog.picker.item(index).isHidden()]
+        self.assertEqual([item.text() for item in visible], ['D'])
+        dialog.picker.setCurrentItem(visible[0])
+        self.assertTrue(dialog.replace_button.isEnabled())
+        dialog.style_filter.setText('no matching style')
+        self.assertFalse(dialog.add_button.isEnabled())
+        self.assertFalse(dialog.replace_button.isEnabled())
+        dialog.style_filter.clear()
+        self.assertTrue(all(not dialog.picker.item(index).isHidden() for index in range(dialog.picker.count())))
+        self.assertFalse(dialog.replace_button.isEnabled())
+        dialog.picker.setCurrentItem(dialog.picker.findItems('D', Qt.MatchFlag.MatchExactly)[0])
         dialog.replace_button.click()
         dialog.down_button.click()
-        dialog.picker.setCurrentIndex(dialog.picker.findData('E'))
+        dialog.picker.setCurrentItem(dialog.picker.findItems('E', Qt.MatchFlag.MatchExactly)[0])
         dialog.add_button.click()
         dialog.class_name.setText('footer')
         dialog.class_name.textEdited.emit('footer')

@@ -1,0 +1,70 @@
+"""Startup release checks and the persistent update indicator."""
+import unittest
+from unittest.mock import Mock, patch
+
+from PySide6.QtCore import QUrl
+from PySide6.QtNetwork import QNetworkReply
+from PySide6.QtWidgets import QApplication, QMainWindow, QMessageBox, QToolButton
+
+from atool_qt import release_updates
+
+
+class ReleaseUpdateTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        self.window = QMainWindow()
+        self.window.statusBar()
+        self.window.show()
+        self.addCleanup(self.window.deleteLater)
+        self.addCleanup(self.window.close)
+
+    def finish_check(self, payload, error=QNetworkReply.NetworkError.NoError):
+        with patch.object(release_updates, 'build_info', return_value={'release_tag': 'v2.9.0'}), \
+                patch.object(release_updates, 'QNetworkAccessManager') as manager:
+            reply = manager.return_value.get.return_value
+            reply.error.return_value = error
+            reply.readAll.return_value = payload
+            release_updates.check_for_updates(self.window)
+            request = manager.return_value.get.call_args.args[0]
+            self.assertEqual(request.url(), QUrl(release_updates.RELEASE_API))
+            reply.finished.connect.call_args.args[0]()
+            manager.return_value.deleteLater.assert_called_once()
+
+    def test_newer_release_alert_and_clickable_status_icon(self):
+        self.finish_check(b'{"tag_name": "v2.10.0"}')
+        alert = self.window.findChild(QMessageBox)
+        self.assertIsNotNone(alert)
+        self.assertEqual(alert.text(), 'ATool version 2.10.0 is available')
+        alert.close()
+        icon = self.window.statusBar().findChild(QToolButton)
+        self.assertIsNotNone(icon)
+        self.assertEqual(icon.toolTip(), 'ATool version 2.10.0 is available')
+        self.window.statusBar().showMessage('Temporary status')
+        self.assertTrue(icon.isVisible())
+        with patch.object(release_updates.QDesktopServices, 'openUrl') as open_url:
+            icon.click()
+            open_url.assert_called_once_with(QUrl(release_updates.RELEASES_URL))
+
+    def test_equal_older_invalid_and_unreachable_releases_stay_quiet(self):
+        success = QNetworkReply.NetworkError.NoError
+        for payload, error in (
+            (b'{"tag_name": "v2.9.0"}', success),
+            (b'{"tag_name": "v2.8.3"}', success),
+            (b'{"tag_name": "v3.0.0-rc.1"}', success),
+            (b'invalid JSON', success),
+            (b'', QNetworkReply.NetworkError.TimeoutError),
+        ):
+            with self.subTest(payload=payload, error=error):
+                self.finish_check(payload, error)
+                self.assertIsNone(self.window.findChild(QMessageBox))
+                self.assertIsNone(self.window.statusBar().findChild(QToolButton))
+
+    def test_build_without_release_tag_skips_the_request(self):
+        manager = Mock()
+        with patch.object(release_updates, 'build_info', return_value={'release_tag': ''}), \
+                patch.object(release_updates, 'QNetworkAccessManager', manager):
+            release_updates.check_for_updates(self.window)
+        manager.assert_not_called()

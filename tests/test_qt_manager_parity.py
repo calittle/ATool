@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 from PySide6.QtCore import QSettings, Qt
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QDialog, QInputDialog
 from PySide6.QtTest import QTest
 from atool_qt.editor import PackageEditor
 from atool_qt.session import PackageSession
@@ -86,6 +86,32 @@ class ManagerInterfaceTests(unittest.TestCase):
     def close(self):
         self.window.editor.saved=self.window.editor.snapshot()
         self.window.close()
+
+    def test_document_styles_prompt_prefills_selected_document(self):
+        tree = self.window.documents.tree
+        self.window.select_name(self.window.documents, 'Doc')
+
+        def accept_prompt(prompt):
+            self.assertEqual(prompt.windowTitle(), 'Edit Document Styles')
+            self.assertEqual(prompt.textValue(), 'Doc')
+            self.assertGreaterEqual(prompt.minimumWidth(), 400)
+            return QDialog.DialogCode.Accepted
+
+        with patch.object(QInputDialog, 'exec', accept_prompt), \
+                patch('atool_qt.document_styles.DocumentStylesDialog') as styles:
+            self.window.edit_document_styles(choose_document=True)
+            styles.assert_called_once_with(self.window, 'Doc', document_name='')
+
+        tree.clearSelection()
+
+        def cancel_prompt(prompt):
+            self.assertEqual(prompt.textValue(), '')
+            return QDialog.DialogCode.Rejected
+
+        with patch.object(QInputDialog, 'exec', cancel_prompt), \
+                patch('atool_qt.document_styles.DocumentStylesDialog') as styles:
+            self.window.edit_document_styles(choose_document=True)
+            styles.assert_not_called()
 
     def test_field_path_view_groups_paths_preserves_selection_and_edits(self):
         panel=self.window.fields

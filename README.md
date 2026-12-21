@@ -18,7 +18,12 @@ ATool (Assembly Template Tool) is a cross-platform Python desktop app for workin
 
 ## Staying Informed About ATool Releases
 
-ATool releases are published through GitHub as part of the standard build and release process. Users are responsible for staying informed about new releases. To receive automatic notifications, navigate to the ATool GitHub repository and select **Watch → Custom → Releases → Apply**. Alternatively, users can periodically check the repository's Releases section for the latest version and release notes.
+ATool checks GitHub at startup for a newer published release. When an update is
+available, ATool shows an alert and adds an up-arrow icon to the status bar.
+Hover over the icon to see the available version or click it to open
+[GitHub Releases](https://github.com/calittle/ATool/releases).
+For GitHub notifications, select **Watch → Custom → Releases → Apply** on the
+ATool repository.
 
 
 ## Native application downloads
@@ -863,8 +868,9 @@ sudo dnf install python3-tkinter
 Set an open Config with **Config → Set…**, select a document in the
 **Document Manager**, and open **Styles…**. To open a document by short name or
 UUID, use **Resources → Edit Document Styles…**. Select the Comms version
-you want to edit. Choose an available style to **Add** or **Replace**, or
-select an existing association to **Remove**, move, or edit its class.
+you want to edit. Type in **Filter styles…** to narrow the available styles
+by name, then select a style to **Add** or **Replace**. Select an assigned
+style to **Remove**, move, or edit its class.
 **Save to Comms** writes the complete ordered list under the active Config.
 Select **Reload** to read the version again if its styles changed in Comms
 while the editor was open.
