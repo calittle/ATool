@@ -19,6 +19,12 @@
 
 # Release notes and tagging
 
+- Once release work begins, get the repository owner's explicit approval before
+  changing application code, tests, or build logic. If verification reveals an
+  issue, pause, report the finding and proposed change, and wait for approval
+  before editing. Approval to release or push a tag does not authorize these
+  changes. Release notes, version bumps, and dependency pins explicitly requested
+  for the release are part of the approved release preparation.
 - Before preparing a release, check the latest published GitHub release and
   compare its tag with the proposed release commit. An old local build does
   not establish that the published release is out of date.

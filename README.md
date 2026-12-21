@@ -22,6 +22,7 @@ ATool checks GitHub at startup for a newer published release. When an update is
 available, ATool shows an alert and adds an up-arrow icon to the status bar.
 Hover over the icon to see the available version or click it to open
 [GitHub Releases](https://github.com/calittle/ATool/releases).
+Use **File → Check for Updates…** to check manually and see the result.
 For GitHub notifications, select **Watch → Custom → Releases → Apply** on the
 ATool repository.
 

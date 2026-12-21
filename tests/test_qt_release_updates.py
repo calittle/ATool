@@ -21,17 +21,47 @@ class ReleaseUpdateTests(unittest.TestCase):
         self.addCleanup(self.window.deleteLater)
         self.addCleanup(self.window.close)
 
-    def finish_check(self, payload, error=QNetworkReply.NetworkError.NoError):
+    def finish_check(self, payload, error=QNetworkReply.NetworkError.NoError, *, interactive=False, promote=False):
         with patch.object(release_updates, 'build_info', return_value={'release_tag': 'v2.9.0'}), \
                 patch.object(release_updates, 'QNetworkAccessManager') as manager:
             reply = manager.return_value.get.return_value
             reply.error.return_value = error
             reply.readAll.return_value = payload
-            release_updates.check_for_updates(self.window)
+            release_updates.check_for_updates(self.window, interactive=interactive)
+            if promote:
+                release_updates.check_for_updates(self.window, interactive=True)
+                manager.assert_called_once_with(self.window)
             request = manager.return_value.get.call_args.args[0]
             self.assertEqual(request.url(), QUrl(release_updates.RELEASE_API))
             reply.finished.connect.call_args.args[0]()
             manager.return_value.deleteLater.assert_called_once()
+
+    def test_manual_check_reports_latest_release_and_network_failure(self):
+        for payload, error, message in (
+            (b'{"tag_name": "v2.9.0"}', QNetworkReply.NetworkError.NoError,
+             'You are running the latest ATool release.'),
+            (b'', QNetworkReply.NetworkError.TimeoutError,
+             'Could not check for ATool updates. Please try again later.'),
+        ):
+            with self.subTest(message=message):
+                self.finish_check(payload, error, interactive=True)
+                alert = next(box for box in self.window.findChildren(QMessageBox) if box.isVisible())
+                self.assertEqual(alert.text(), message)
+                self.assertEqual(self.window.statusBar().currentMessage(), '')
+                alert.close()
+
+    def test_manual_check_joins_startup_check_and_reuses_update_icon(self):
+        payload = b'{"tag_name": "v2.10.0"}'
+        self.finish_check(payload, promote=True)
+        alert = next(box for box in self.window.findChildren(QMessageBox) if box.isVisible())
+        self.assertEqual(alert.text(), 'ATool version 2.10.0 is available')
+        with patch.object(release_updates.QDesktopServices, 'openUrl') as open_url:
+            next(button for button in alert.buttons() if button.text() == 'View Releases').click()
+            open_url.assert_called_once_with(QUrl(release_updates.RELEASES_URL))
+        alert.close()
+        self.finish_check(payload, interactive=True)
+        icons = self.window.statusBar().findChildren(QToolButton, release_updates.UPDATE_INDICATOR)
+        self.assertEqual(len(icons), 1)
 
     def test_newer_release_alert_and_clickable_status_icon(self):
         self.finish_check(b'{"tag_name": "v2.10.0"}')

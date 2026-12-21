@@ -83,14 +83,23 @@ class MenuParityTests(unittest.TestCase):
         advanced = self.window.package_menu.actions()[-1].menu()
         self.assertEqual([action.text() for action in advanced.actions() if not action.isSeparator()], ['Open Local Package…', 'Open Raw AT…', 'Clean Local Packages…'])
 
-    def test_about_is_available_in_file_menu_and_shows_actual_build_details(self):
+    def test_about_is_in_help_menu_and_shows_actual_build_details(self):
         window = self.window
-        file_menu = window.menuBar().actions()[0].menu()
-        self.assertIn(window.about_action, file_menu.actions())
+        menus = {action.text(): action.menu() for action in window.menuBar().actions()}
+        self.assertNotIn(window.about_action, menus['&File'].actions())
+        self.assertIn(window.about_action, menus['&Help'].actions())
         self.assertEqual(window.about_action.menuRole(), QAction.MenuRole.AboutRole)
         with patch('atool_qt.build_info.about_text', return_value='verified build info'), patch.object(QMessageBox, 'information') as info:
             window.about_action.trigger()
             info.assert_called_once_with(window, 'About ATool', 'verified build info')
+
+    def test_file_menu_update_check_is_interactive(self):
+        window = self.window
+        file_menu = window.menuBar().actions()[0].menu()
+        action = next(action for action in file_menu.actions() if action.text() == 'Check for Updates…')
+        with patch('atool_qt.release_updates.check_for_updates') as check:
+            action.trigger()
+        check.assert_called_once_with(window, interactive=True)
 
     def test_new_window_launches_independent_instance_and_reports_start_failure(self):
         window = self.window

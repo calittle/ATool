@@ -37,6 +37,7 @@ from .dialog_placement import DialogPlacement
 from .grids import CheckStateSortItem, configure_grid
 from .package_guard import PackageGuard, session_package_folder
 from .favorites import FavoritesActions, FavoritesPanel
+from . import release_updates
 
 ROLE = Qt.ItemDataRole.UserRole
 BLUE = "#0057d9"
@@ -1304,6 +1305,10 @@ class WorkspaceWindow(ValidationActivity, FavoritesActions, AuthoringActions, QM
         self.bundle_action = self.action("Open Local Package…", self.choose_bundle)
         file_menu.addActions([self.open_action, self.bundle_action])
         file_menu.addSeparator()
+        self.check_updates_action = self.action('Check for Updates…',
+                                                lambda: release_updates.check_for_updates(self, interactive=True))
+        file_menu.addAction(self.check_updates_action)
+        file_menu.addSeparator()
         self.quit_action = self.action("Exit", self.close, QKeySequence.StandardKey.Quit)
         file_menu.addAction(self.quit_action)
         data_menu = self.menuBar().addMenu("&Data")
@@ -1324,7 +1329,6 @@ class WorkspaceWindow(ValidationActivity, FavoritesActions, AuthoringActions, QM
         self.about_action = self.action("About ATool", self.about)
         self.about_action.setMenuRole(QAction.MenuRole.AboutRole)
         help_menu.addAction(self.about_action)
-        file_menu.insertAction(self.quit_action, self.about_action)
 
     def reset_layout(self):
         for dock in self.docks.values():

@@ -1,5 +1,16 @@
 # ATool Release Notes
 
+## v2.10.1
+
+Changes since the published v2.10.0 release (`8f8d2e6`).
+
+- Use **File → Check for Updates…** to run the same GitHub check as startup.
+  The dialog confirms when you are up to date, offers **View Releases** when
+  a newer version is available, or reports when the check could not finish.
+  A manual check can join an update check already running at startup.
+- Remove the duplicate **About ATool** entry from File. **Help → About ATool**
+  still shows the build details.
+
 ## v2.10.0
 
 Changes since the published v2.9.0 release (`96e8fd5`).
