@@ -38,6 +38,8 @@ def cached_document_layouts(cache, document, at_nodes, effective_date):
                         state=None, rows=[], children=[], details=[], readonly=True, origin='Cache · Read only')
         node['display_key'] = key
         node['cache_source'] = {'Relationship': relation}
+        if uuid:
+            node['cache_source']['Uuid'] = uuid
         always_key = 'ContentAlwaysTriggerInd' if kind == 'Content' else 'LayoutAlwaysTriggerInd'
         always = relation.get(always_key)
         node['cache_status'] = ('Always included · when parent is included' if always is True else

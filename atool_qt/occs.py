@@ -433,6 +433,7 @@ class CommsService(QObject):
         self.logins = {}
         self.login_waiters = {}
         self.migration_logins = {}
+        self.style_catalogs = {}
 
     def submit(self, args, callback=None, timeout_ms=None, *, channel='regular', exclusive_key=None, private_input=None):
         if channel not in self.channel_limits:

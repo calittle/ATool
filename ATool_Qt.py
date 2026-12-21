@@ -20,7 +20,7 @@ def main() -> int:
         from PySide6.QtGui import QIcon
         from PySide6.QtCore import QLoggingCategory, QTimer
         from PySide6.QtWidgets import QApplication
-        from atool_qt.release_updates import check_for_updates
+        from atool_qt.release_updates import check_for_updates, install_wpad_warning_filter
         from atool_qt.window import WorkspaceWindow
     except ModuleNotFoundError as error:
         if error.name == "PySide6":
@@ -36,6 +36,8 @@ def main() -> int:
     if args.bundle_check:
         from atool_qt.bundle_check import run_bundle_check
         return run_bundle_check(app, args.bundle_check)
+    if sys.platform == 'darwin':
+        install_wpad_warning_filter()
     window = WorkspaceWindow()
     window.show()
     if args.package:

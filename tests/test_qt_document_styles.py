@@ -17,12 +17,94 @@ class DocumentStylesTests(unittest.TestCase):
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
 
+    def test_layout_loads_without_version_and_cached_content_selects_its_version(self):
+        workspace = QWidget()
+        submit = Mock()
+        workspace.comms = SimpleNamespace(
+            settings=SimpleNamespace(get={'last_config_id': '42'}.get, timeout_ms=12000, cli='occs'),
+            submit=submit, style_catalogs={},
+        )
+
+        def complete(result):
+            submit.call_args.args[1](CommandResult(0, '', '', result))
+
+        layout = DocumentStylesDialog(workspace, 'LayoutName', resource_kind='Layout')
+        self.addCleanup(layout.deleteLater)
+        self.assertEqual(submit.call_args.args[0][:6],
+                         ['resource-styles', 'list', 'layout', 'LayoutName', '--catalog', '--json'])
+        complete({'resource': {'uuid': 'layout-id', 'shortName': 'LayoutName'},
+                  'styles': [], 'versionUuid': 'layout-id', 'revision': 'original',
+                  'catalog': [{'uuid': 'style-id', 'shortName': 'Body'}]})
+        layout.picker.setCurrentRow(0)
+        layout.add_button.click()
+        layout.style_filter.setText('body')
+        layout.refresh_styles_button.click()
+        self.assertEqual(submit.call_args.args[0][:3], ['resource-styles', 'catalog', '--json'])
+        complete({'catalog': [{'uuid': 'style-id', 'shortName': 'Body'},
+                              {'uuid': 'new-style', 'shortName': 'Header'}]})
+        self.assertEqual(layout.picker.count(), 2)
+        self.assertEqual(layout.style_filter.text(), 'body')
+        self.assertTrue(layout.picker.item(1).isHidden())
+        self.assertTrue(layout.dirty())
+        layout.save_button.click()
+        command = submit.call_args.args[0]
+        self.assertEqual(command[:7], ['resource-styles', 'save', 'layout', 'layout-id', '--config-id', '42', '--file'])
+        complete({'styles': layout.rows(), 'versionUuid': 'layout-id', 'revision': 'saved'})
+        self.assertFalse(layout.dirty())
+
+        content = DocumentStylesDialog(workspace, 'ContentName', resource_kind='Content',
+                                       preferred_version='2.0', parent_layout='LayoutName',
+                                       parent_document='DocumentName', effective_date='2026-11-03')
+        self.addCleanup(content.deleteLater)
+        command = submit.call_args.args[0]
+        self.assertIn('--layout', command)
+        self.assertEqual(command[command.index('--document') + 1], 'DocumentName')
+        self.assertEqual(command[command.index('--effective-date') + 1], '2026-11-03')
+        self.assertNotIn('--catalog', command)
+        self.assertEqual(content.catalog, {'style-id': 'Body', 'new-style': 'Header'})
+        complete({'resource': {'uuid': 'content-id', 'shortName': 'ContentName'},
+                  'layoutStyleClasses': ['Header text'],
+                  'documentStyleClasses': ['Document footer', 'Header text'],
+                  'versions': [{'shortName': '1.0'}, {'shortName': '2.0'}]})
+        self.assertEqual(content.versions.currentText(), '2.0')
+        self.assertEqual(submit.call_args.args[0][:6],
+                         ['resource-styles', 'list', 'content', 'content-id', '2.0', '--json'])
+        complete({'version': '2.0', 'versionUuid': 'content-version-id', 'revision': 'original',
+                  'styles': [], 'contentStyleClasses': ['Old Class']})
+        self.assertEqual(content.status.text(),
+                         '0 direct style associations and 1 style class reference on version 2.0.')
+        self.assertEqual([content.content_class_input.itemText(i) for i in range(content.content_class_input.count())],
+                         ['Header text', 'Document footer'])
+        content.refresh_styles_button.click()
+        self.assertEqual(submit.call_args.args[0][1:8],
+                         ['catalog', '--layout', 'LayoutName', '--document', 'DocumentName',
+                          '--effective-date', '2026-11-03'])
+        complete({'catalog': [], 'layoutStyleClasses': ['Header text'], 'documentStyleClasses': ['New footer']})
+        self.assertEqual(content.content_class_input.itemText(1), 'New footer')
+        content.content_classes.setCurrentRow(0)
+        content.remove_class_button.click()
+        content.content_class_input.setCurrentIndex(0)
+        content.add_class_button.click()
+        content.content_class_input.setEditText('Header text')
+        self.assertFalse(content.add_class_button.isEnabled())
+        self.assertTrue(content.save_button.isEnabled())
+        content.save_button.click()
+        command = submit.call_args.args[0]
+        data = json.loads(Path(command[command.index('--file') + 1]).read_text())
+        self.assertEqual(data, {'versionUuid': 'content-version-id', 'revision': 'original',
+                                'styles': [], 'contentStyleClasses': ['Header text']})
+        complete({'version': '2.0', 'versionUuid': 'content-version-id', 'revision': 'saved',
+                  'styles': [], 'contentStyleClasses': ['Header text']})
+        self.assertFalse(content.dirty())
+        self.assertIn('0 direct style associations and 1 style class reference', content.status.text())
+
     def test_edit_and_save_ordered_associations_under_active_config(self):
         workspace = QWidget()
         preferences = {'last_config_id': '42', 'active_config_label': 'Change', 'session_alias': 'np'}
         submit = Mock()
         workspace.comms = SimpleNamespace(
-            settings=SimpleNamespace(get=preferences.get, timeout_ms=12000), submit=submit,
+            settings=SimpleNamespace(get=preferences.get, timeout_ms=12000, cli='occs'),
+            submit=submit, style_catalogs={},
         )
         document_uuid = 'a' * 32
         dialog = DocumentStylesDialog(workspace, document_uuid)

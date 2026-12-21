@@ -1,8 +1,9 @@
 """Check the public ATool releases feed and surface available updates."""
 import json
 import re
+import sys
 
-from PySide6.QtCore import Qt, QUrl
+from PySide6.QtCore import Qt, QtMsgType, QUrl, qFormatLogMessage, qInstallMessageHandler
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 from PySide6.QtWidgets import QMessageBox, QStyle, QToolButton
@@ -12,6 +13,26 @@ from .build_info import build_info
 
 RELEASE_API = 'https://api.github.com/repos/calittle/ATool/releases/latest'
 RELEASES_URL = 'https://github.com/calittle/ATool/releases'
+
+
+def install_wpad_warning_filter():
+    # Qt reports a missing auto-discovery host as an uncategorized warning.
+    # Filter the message while leaving the system proxy lookup in place.
+    missing_wpad = re.compile(
+        r'^Execution of PAC script at "http\\?://wpad/wpad\.dat" failed: .*NSURLErrorDomain error -1003\b')
+    previous = None
+
+    def handler(kind, context, message):
+        if kind == QtMsgType.QtWarningMsg and missing_wpad.match(message):
+            return
+        if previous is not None:
+            previous(kind, context, message)
+        else:
+            formatted = qFormatLogMessage(kind, context, message)
+            if formatted:
+                print(formatted, file=sys.stderr, flush=True)
+
+    previous = qInstallMessageHandler(handler)
 
 
 def release_version(tag):

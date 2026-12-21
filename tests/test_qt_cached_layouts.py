@@ -4,6 +4,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from atool_qt.cached_layouts import cached_document_layouts
 from atool_qt.session import PackageSession
@@ -150,6 +151,19 @@ class CachedLayoutInterfaceTests(unittest.TestCase):
             actions = {action.text(): action for action in panel.authoring_toolbar.actions()}
             for title in ('Remove', 'Apply', 'Up', 'Down', 'Copy', 'Paste', 'Add Content', 'Add Iteration', 'Add Field'):
                 self.assertFalse(actions[title].isEnabled(), title)
+            with patch('atool_qt.document_styles.DocumentStylesDialog') as dialog:
+                for name, kind, version, parent in (
+                    ('Static', 'Content', '1', 'Root'), ('Root', 'Layout', '', ''),
+                    ('ATOnly', 'Layout', '', ''), ('Dynamic', 'Content', '', 'Nested'),
+                ):
+                    panel.tree.setCurrentItem(next(item for item in panel.items() if item.text(0) == name))
+                    self.assertTrue(actions['Styles…'].isEnabled())
+                    actions['Styles…'].trigger()
+                    dialog.assert_called_with(window, name, document_name=name,
+                                              resource_kind=kind, preferred_version=version, parent_layout=parent,
+                                              parent_document='Doc' if kind == 'Content' else '',
+                                              effective_date='2026-11-03' if kind == 'Content' else '')
+            panel.tree.setCurrentItem(static)
             panel.name.setText('Should never be saved')
             window.apply_layout()
             window.flush_properties()

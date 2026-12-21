@@ -2,7 +2,7 @@
 import unittest
 from unittest.mock import Mock, patch
 
-from PySide6.QtCore import QUrl
+from PySide6.QtCore import QtMsgType, QUrl
 from PySide6.QtNetwork import QNetworkReply
 from PySide6.QtWidgets import QApplication, QMainWindow, QMessageBox, QToolButton
 
@@ -68,3 +68,23 @@ class ReleaseUpdateTests(unittest.TestCase):
                 patch.object(release_updates, 'QNetworkAccessManager', manager):
             release_updates.check_for_updates(self.window)
         manager.assert_not_called()
+
+    def test_wpad_filter_suppresses_only_the_missing_discovery_host_warning(self):
+        previous = Mock()
+        with patch.object(release_updates, 'qInstallMessageHandler', return_value=previous) as install:
+            release_updates.install_wpad_warning_filter()
+        handler = install.call_args.args[0]
+        context = object()
+        warning = QtMsgType.QtWarningMsg
+        missing_host = 'The operation couldn’t be completed. (NSURLErrorDomain error -1003.)'
+        wpad = f'Execution of PAC script at "http://wpad/wpad.dat" failed: {missing_host}'
+        handler(warning, context, wpad)
+        handler(warning, context, wpad.replace('http:', r'http\:'))
+        previous.assert_not_called()
+
+        custom_pac = wpad.replace('wpad/wpad.dat', 'example.org/proxy.pac')
+        timeout = wpad.replace('-1003', '-1001')
+        handler(warning, context, custom_pac)
+        handler(warning, context, timeout)
+        handler(QtMsgType.QtCriticalMsg, context, wpad)
+        self.assertEqual([custom_pac, timeout, wpad], [call.args[2] for call in previous.call_args_list])

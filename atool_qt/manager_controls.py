@@ -14,6 +14,8 @@ class ManagerControlActions:
         self.document_model_action = self.action('Model', lambda: self.document_model(open_after=True,
             regenerate=bool(QApplication.keyboardModifiers() & Qt.KeyboardModifier.ShiftModifier)))
         self.document_styles_action = self.action('Styles…', self.edit_document_styles)
+        self.layout_styles_action = self.action('Styles…', self.edit_layout_styles)
+        self.layouts.authoring_toolbar.addAction(self.layout_styles_action)
         self.document_model_action.setToolTip('Open the selected document model. Shift-click to regenerate first.')
         self.document_map_action = self.action('Map', self.toggle_mapping)
         self.document_map_action.setToolTip('Map a data file or clear the current map. Shift-click to remap.')
@@ -32,7 +34,7 @@ class ManagerControlActions:
                     action.setToolTip(action.toolTip() or action.text())
                     action.setIconText(mapping[action.text()])
         self.documents.authoring_toolbar.reorder(['Hierarchy View', 'Model', 'Styles…', 'Resolve…', 'Map', 'Add', 'Remove', 'Apply'])
-        self.layouts.authoring_toolbar.reorder(['Add Layout', 'Add Content', 'Up', 'Down', 'Add Iteration', 'Add Field', 'Remove', 'Copy', 'Paste', 'Apply', 'Browse Path', 'Evaluate Condition'])
+        self.layouts.authoring_toolbar.reorder(['Add Layout', 'Add Content', 'Up', 'Down', 'Add Iteration', 'Add Field', 'Styles…', 'Remove', 'Copy', 'Paste', 'Apply', 'Browse Path', 'Evaluate Condition'])
         self.fields.authoring_toolbar.reorder(['Add', 'Remove', 'Copy', 'Paste', 'Apply', 'Browse Path', 'Find Field Usage'])
         for action in self.clauses.authoring_toolbar.actions():
             if action.text() in {'Find Usage', 'Find Raw', 'Update Triggers'}:
@@ -84,6 +86,45 @@ class ManagerControlActions:
         self.field_usage_dialogs.append(dialog)
         dialog.show()
 
+    def edit_layout_styles(self):
+        from .document_styles import DocumentStylesDialog
+
+        item, node = self.layout_selection()
+        if self.package_busy() or not self.layout_styles_action.isEnabled() or not node:
+            return
+        kind = node['kind']
+        source = node['source']
+        name = str(source.get('$$Id') or source.get('Name') or source.get('Id') or '').strip()
+        cache = node.get('cache_source', {})
+        relation = cache.get('Relationship', {})
+        if kind == 'Layout':
+            uuid = (cache.get('Uuid') or cache.get('Resource', {}).get('CommunicationLayoutConfigRec', {}).get('CommunicationLayoutConfigUuid')
+                    or relation.get('RelCommunicationLayoutConfigUuid') or relation.get('CommunicationLayoutConfigUuid'))
+        else:
+            uuid = relation.get('CommunicationContentConfigUuid')
+        version = cache.get('Version', {}).get('CommunicationContentVersionConfigInfo', {}).get('ShortName', '')
+        if uuid or name:
+            parent = item.parent() if kind == 'Content' else None
+            parent_layout = ''
+            while parent is not None:
+                parent_node = parent.data(0, Qt.ItemDataRole.UserRole)
+                if parent_node['kind'] == 'Layout':
+                    parent_source = parent_node['source']
+                    parent_layout = (parent_node.get('cache_source', {}).get('Uuid')
+                                     or parent_source.get('$$Id') or parent_source.get('Name') or parent_source.get('Id') or '')
+                    break
+                parent = parent.parent()
+            document = (self.layouts.document_record or {}) if kind == 'Content' else {}
+            association = document.get('association') or {}
+            parent_document = (association.get('documentConfigUuid') or association.get('documentShortName')
+                               or document.get('name', ''))
+            effective_date = self.layouts.cache_date.date().toString('yyyy-MM-dd') if parent_document else ''
+            dialog = DocumentStylesDialog(self, uuid or name, document_name=name, resource_kind=kind,
+                                          preferred_version=version, parent_layout=parent_layout,
+                                          parent_document=parent_document, effective_date=effective_date)
+            dialog.exec()
+            dialog.deleteLater()
+
     def toggle_document_view(self):
         self.documents.set_hierarchy(not self.documents.hierarchy)
         self.settings.setValue('documentHierarchy', self.documents.hierarchy)
@@ -134,7 +175,11 @@ class ManagerControlActions:
             for action in panel.authoring_toolbar.actions():
                 if action.text() in {'Remove', 'Apply', 'Browse Path'}:
                     action.setEnabled(selected)
-        _, node = self.layout_selection()
+        item, node = self.layout_selection()
+        self.layout_styles_action.setEnabled(bool(
+            available and node and node['kind'] in ('Layout', 'Content')
+            and self.layouts.tree.selectedItems() == [item]
+        ))
         selected = document_editable and bool(node) and not node.get('readonly')
         ancestors = {kind: self.layout_ancestor(kind) for kind in ('Layout', 'Content', 'Iteration')}
         owner_key = ancestors['Content'] or ancestors['Layout']

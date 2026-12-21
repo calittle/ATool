@@ -438,6 +438,7 @@ class WorkspaceContextMenus(QObject):
         single = bool(node and len(tree.selectedItems()) == 1)
         if node:
             if node['kind'] in ('Layout', 'Content'):
+                proxy(menu, w.layout_styles_action, 'Edit Styles…', single)
                 self.download_resource_action(menu, node['kind'], node['source'].get('$$Id') or node['source'].get('Name', ''), single)
                 self.compare_resource_action(menu, node['kind'], node['source'].get('$$Id', ''), single)
             for title in ('Add Content', 'Add Iteration', 'Add Field'):

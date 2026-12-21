@@ -879,6 +879,20 @@ This feature requires an OCCS CLI build with `document styles` and
 `document set-styles` support. A source checkout can be selected in
 **User Settings → Comms → CLI Path**.
 
+In the **Layout Manager**, select a layout or content row and open **Styles…**.
+This works for rows from the Assembly Template and rows shown from the Comms
+cache. Layout styles apply to the layout. Content styles apply to the selected
+content version. ATool reads the current associations from Comms and saves
+under the active open Config. This requires OCCS CLI `resource-styles` support.
+Under **Style class references**, choose or type a class name, then select
+**Add Class**. Suggestions come from the nearest containing layout and the
+selected document in Comms. The Layout Manager's effective date determines
+which document version supplies suggestions. The content version references
+the class by name.
+
+ATool keeps the available style catalog in memory for the current Comms session.
+Select **Refresh Styles** to fetch the latest catalog without discarding edits.
+
 ### Guided Migration
 
 Open **Package → Guided Migration…** to follow the migration SOP in ATool.
