@@ -1,5 +1,38 @@
 # ATool Release Notes
 
+## v2.10.0
+
+Changes since the published v2.9.0 release (`96e8fd5`).
+
+- Edit style associations in Document Manager and Layout Manager. Add,
+  replace, remove, or reorder styles and edit their class names under an
+  open Config. Layout Manager supports both Assembly Template and cached
+  Comms rows. Content versions can reference a style class by name, with
+  suggestions from the nearest layout and the selected document version
+  effective on the Layout Manager date.
+- Filter available styles as you type. ATool reuses the catalog in the
+  current Comms session and **Refresh Styles** updates it while keeping
+  unsaved edits. Content shows direct style associations and class
+  references as separate counts.
+- Check for new ATool releases at startup. When an update is available,
+  an alert and status bar icon show the version. Click the icon to open
+  GitHub Releases.
+- Convert XML files in a folder and its subfolders. **Identify Files** accepts
+  mixed JSON and XML selections and can convert XML into sibling
+  **Converted JSON** folders before scanning.
+- Use **DEBUG** in Preview to save the Comms request and response bodies
+  alongside the preview, even when debug logging is off. The request file
+  includes the input data sent to Comms.
+- Preserve nonbreaking spaces in Content HTML when editing, exporting, or
+  saving. Use **Include closed configurations** in Config List to inspect
+  closed configurations and their objects.
+- Fail `empty true` checks in Comms-compatible evaluation when an intermediate
+  path is missing. Match Details explains the missing parent, so a template
+  no longer appears to trigger in ATool for that clause when Comms rejects it.
+- Bundle OCCS CLI v1.6.0 (`0a75b43`), replacing v1.5.2 (`8ef20ce`).
+  It adds document, layout, and content style editing and closed Config
+  inspection, and fixes the HTTP 400 on document style lookup.
+
 ## v2.9.0
 
 Changes since the published v2.8.3 release (`bbc16ba`).

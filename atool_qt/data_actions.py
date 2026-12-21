@@ -136,6 +136,12 @@ class XmlConversionDialog(QDialog):
         self.password_login_button.clicked.connect(self.configure_password_login)
         login_row.addWidget(self.password_login_button)
         form.addRow('Comms session', login_row)
+        self.login_info = QLabel()
+        self.login_info.setTextFormat(Qt.TextFormat.PlainText)
+        self.login_info.setWordWrap(True)
+        form.addRow(self.login_info)
+        self.session_alias.currentTextChanged.connect(self.update_login_info)
+        self.update_login_info()
         layout.addLayout(form)
         self.status = QLabel()
         self.status.setWordWrap(True)
@@ -160,6 +166,28 @@ class XmlConversionDialog(QDialog):
         self.xml.editingFinished.connect(self.refresh_bill_ids)
         self.finished.connect(lambda: self.job.cancel() if self.job and not self.job.done else None)
 
+    def update_login_info(self):
+        alias = self.session_alias.currentText().strip()
+        target = self.login_targets.get(alias, {})
+        local = self.workspace.comms.settings.get('use_static_xsd_conversion', False)
+        self.password_login_button.setEnabled(not local)
+        if local:
+            text = 'Local XSD conversion does not require a Comms login.'
+        elif target.get('authType') == 'sso':
+            text = 'This session uses SSO. Use a separate Password Login for Oracle-hosted conversion.'
+        elif target:
+            text = 'This session uses password login for Oracle-hosted conversion.'
+        else:
+            text = 'Select a Comms environment. Use Password Login to enter or reuse conversion credentials.'
+        if not local:
+            try:
+                login = selected_password_login(self.workspace.comms, alias)
+                if login is not None:
+                    text = f"Separate password login for conversion and migration: {login['username']}."
+            except ValueError:
+                text = 'Use Password Login to enter or repair the separate password credentials for this environment.'
+        self.login_info.setText(text)
+
     def configure_password_login(self):
         alias=self.session_alias.currentText().strip()
         if not alias:
@@ -168,6 +196,7 @@ class XmlConversionDialog(QDialog):
         target=self.login_targets.get(alias,{})
         dialog=MigrationLoginDialog(self.workspace,alias,source_uses_sso=target.get('authType')=='sso',purpose='conversion')
         accepted=dialog.exec()==QDialog.DialogCode.Accepted
+        self.update_login_info()
         if accepted:
             self.status.setText('Password login selected for XML conversion.' if dialog.credentials is not None else 'Using the normal password session for XML conversion.')
         return accepted
