@@ -1,5 +1,7 @@
 """Exercise transport contracts with a local fake CLI; no remote mutations."""
+import base64
 import json
+import shutil
 import tempfile
 import time
 import unittest
@@ -63,6 +65,56 @@ print(json.dumps({'success': True, 'args': args}))
         self.until(lambda: len(results) == 2)
         self.assertFalse(results[1].successful)
         self.assertIn('status: 403', results[1].message)
+
+    @unittest.skipUnless(shutil.which('node'), 'Node is required for the OCCS CLI')
+    def test_existing_content_upload_uses_base64_json_put(self):
+        root = Path(self.temp.name)
+        (root / 'package.json').write_text('{"type":"module"}', encoding='utf-8')
+        (root / 'bin').mkdir()
+        (root / 'lib').mkdir()
+        cli = root / 'bin' / 'occs.js'
+        cli.write_text('''
+import assert from 'node:assert/strict';
+assert.deepEqual(process.argv.slice(2), ['content', '--session', 'comms-key',
+    'save', 'Notice', '1.0', '--config-id', 'open-config', '--version-desc', 'Edited',
+    '--timeout', '15000', '--json']);
+console.log(JSON.stringify({ok: true, configId: {resolved: '42'}, versionUuid: 'version-id'}));
+''', encoding='utf-8')
+        (root / 'lib' / 'session.js').write_text('''
+import assert from 'node:assert/strict';
+export function loadSession({sessionName}) {
+    assert.ok(['test', 'comms-key'].includes(sessionName));
+    return {sessionKey: 'comms-key'};
+}
+''', encoding='utf-8')
+        (root / 'lib' / 'api.js').write_text('''
+import { writeFileSync } from 'node:fs';
+export async function mutateJson(session, method, resource, body, options) {
+    writeFileSync(new URL('../upload.json', import.meta.url),
+        JSON.stringify({session, method, resource, body, options}));
+}
+''', encoding='utf-8')
+        self.settings.payload['occs']['cli_path'] = str(cli)
+        html = '<p class="Ming_U" style="letter-spacing:.1em"><em>電力\u00a0費用</em></p>'
+        source = root / 'edited content.html'
+        source.write_bytes(html.encode('utf-8'))
+        results = []
+        self.service.submit(['content', 'save', 'Notice', '1.0', '--config-id', 'open-config',
+                             '--html', str(source), '--version-desc', 'Edited', '--timeout', '15000',
+                             '--json'], results.append)
+        self.until(lambda: bool(results))
+        self.assertTrue(results[0].successful, results[0].message)
+        self.assertEqual('version-id', results[0].value['versionUuid'])
+        upload = json.loads((root / 'upload.json').read_text(encoding='utf-8'))
+        self.assertEqual('PUT', upload['method'])
+        self.assertEqual('/api/CommunicationContent/v1/CommunicationContentVersionConfigRec/version-id/'
+                         'CommunicationContentVersionConfigInfo/CommunicationContentVersionConfigData/1/ContentData',
+                         upload['resource'])
+        self.assertEqual({'headers': {'transactionconfigid': '42'}, 'timeout': '15000'}, upload['options'])
+        self.assertEqual({
+            'ContentType': 'multipart', 'FileName': 'textName',
+            'FileContent': base64.b64encode(html.encode('utf-8')).decode('ascii'),
+        }, upload['body'])
 
     def test_pending_and_running_cancel_and_timeout(self):
         results = []

@@ -15,8 +15,11 @@ from PySide6.QtWidgets import (QCheckBox, QDateEdit, QDialog, QFileDialog, QForm
 from .shared_packages import bundle_hashes, manifest, names, segment
 from .languages import language_field, package_language_mapping, validate_languages
 
-RENDER_TYPES = ('PDF', 'HTML', 'TEXT', 'CSV', 'JSON', 'METADATA')
-RENDER_EXTENSIONS = dict(zip(RENDER_TYPES, ('.pdf', '.html', '.txt', '.csv', '.json', '.json')))
+RENDER_EXTENSIONS = {
+    'PDF': '.pdf', 'HTML': '.html', 'TEXT': '.txt', 'CSV': '.csv',
+    'JSON': '.json', 'METADATA': '.json', 'DEBUG': '.json',
+}
+RENDER_TYPES = tuple(RENDER_EXTENSIONS)
 
 
 def exclude_charts(payload):
@@ -99,6 +102,8 @@ class PreviewDialog(QDialog):
         for index, name in enumerate(RENDER_TYPES):
             check = QCheckBox(name)
             check.setChecked(name in selected)
+            if name == 'DEBUG':
+                check.setToolTip('Save the Comms request and response alongside the preview.')
             self.renders[name] = check
             render_row.addWidget(check, index // 3, index % 3)
         form.addRow('Render Types', render_row)
@@ -362,7 +367,7 @@ class PackagePreviewActions:
                     if open_after:
                         for item in outputs:
                             try:
-                                self.open_output_file(item['renderType'], item['path'])
+                                self.open_output_file(render if render == 'DEBUG' else item['renderType'], item['path'])
                             except OSError as error:
                                 errors.append(str(error))
                     if errors:
@@ -371,7 +376,7 @@ class PackagePreviewActions:
                 # Per-render IDs also isolate CLI response/error sidecars.
                 render_args = [*args, '--render-type', render]
                 render_args[render_args.index('--input') + 1] = str(input_file)
-                label = '-metadata' if render == 'METADATA' else ''
+                label = f'-{render.lower()}' if render in ('METADATA', 'DEBUG') else ''
                 suffix = f"-{language['short_name']}" if language else ''
                 render_args[render_args.index('--output') + 1] = f'{output}{suffix}-{uuid4().hex[:8]}{label}{RENDER_EXTENSIONS[render]}'
                 job = self.run_comms_operation(title, render_args, complete,

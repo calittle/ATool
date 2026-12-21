@@ -317,6 +317,59 @@ class DataActionTests(unittest.TestCase):
             self.assertFalse(window.conversion_dialog.isVisible())
             self.assertEqual(str(folder.resolve()), window.settings.value('lastConversionDirectory'))
 
+    def test_convert_folder_submits_batch_without_bill_id(self):
+        from unittest.mock import Mock
+        from PySide6.QtWidgets import QMessageBox
+        from atool_qt.occs import CommandResult
+        from atool_qt.window import WorkspaceWindow
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            folder = root / 'XML files'
+            folder.mkdir()
+            xml = folder / 'bill.xml'
+            xml.write_text('<root><billId>one</billId></root>')
+            window = WorkspaceWindow(QSettings(str(root / 'qt.ini'), QSettings.IniFormat))
+            window.comms.settings = UserSettings(root / 'user.json')
+            window.comms.settings.payload['application']['confirm_on_quit'] = False
+            self.addCleanup(window.close)
+            window.convert_action.trigger()
+            dialog = window.conversion_dialog
+            dialog.xml.setText(str(xml))
+            dialog.refresh_bill_ids()
+            self.assertEqual('one', dialog.bill.currentText())
+            dialog.xml.setText(str(folder))
+            self.assertFalse(dialog.bill.isEnabled())
+            dialog.xml.setText(str(xml))
+            self.assertTrue(dialog.bill.isEnabled())
+
+            folder_button = next(button for button in dialog.findChildren(QPushButton)
+                                 if button.text() == 'Select Folder…')
+            with patch('atool_qt.data_actions.QFileDialog.getExistingDirectory', return_value=str(folder)):
+                folder_button.click()
+            self.assertEqual(str(folder.resolve()), window.settings.value('lastConversionDirectory'))
+            self.assertFalse(dialog.bill.isEnabled())
+            dialog.bill.setEditText('stale-selection')
+            dialog.reroot.setText('customRoot')
+            generated = folder / 'bill.json'
+            generated.write_text('{}')
+            with patch.object(window.comms, 'submit', return_value=Mock(done=True)) as submit, \
+                    patch.object(QMessageBox, 'question', side_effect=[QMessageBox.StandardButton.No,
+                                                                      QMessageBox.StandardButton.Yes]):
+                dialog.run_button.click()
+                submit.assert_not_called()
+                dialog.run_button.click()
+            args, complete = submit.call_args.args
+            self.assertEqual(str(folder), args[args.index('--input') + 1])
+            self.assertEqual(str(folder), args[args.index('--output') + 1])
+            self.assertEqual('customRoot', args[args.index('--reroot') + 1])
+            self.assertNotIn('--extract', args)
+            complete(CommandResult(0, 'Converted XML to JSON [bill.xml]: bill.json', '', None))
+            self.assertEqual(str(generated), dialog.status.text().splitlines()[1])
+            self.assertFalse(dialog.isVisible())
+            with self.assertRaisesRegex(ValueError, 'existing XML file'):
+                conversion_args(window.comms.settings, folder, allow_directory=False)
+
     def test_conversion_and_mapping_auto_close_only_after_success(self):
         from atool_qt.occs import CommandResult
         from atool_qt.window import WorkspaceWindow

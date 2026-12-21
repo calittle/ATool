@@ -181,7 +181,12 @@ class ContentPanel(QWidget):
     def snapshot(self):
         return tuple(control.text().strip() for control in (self.short_name, self.name)) + (
             self.version.currentText().strip(), self.effective_date.text().strip(), self.description.text().strip(),
-            self.version_description.text().strip(), self.source.toPlainText())
+            self.version_description.text().strip(), self.source_html())
+
+    def source_html(self):
+        # toPlainText() also replaces nonbreaking spaces. Keep those and
+        # translate Qt's paragraph separators back to HTML source newlines.
+        return self.source.document().toRawText().replace('\u2029', '\n')
 
     @property
     def dirty(self):
@@ -439,7 +444,7 @@ class ContentPanel(QWidget):
 
     def source_changed(self):
         if self.rich and not self.rich.updating_source:
-            self.rich.set_html(self.source.toPlainText())
+            self.rich.set_html(self.source_html())
         self.update_save_availability()
 
     def ensure_rich(self, index):
@@ -450,7 +455,7 @@ class ContentPanel(QWidget):
             self.rich = RichContentEditor(self)
             self.rich_placeholder.layout().addWidget(self.rich)
         self.rich.set_context(self.available_fields, self.iterations)
-        self.rich.set_html(self.source.toPlainText())
+        self.rich.set_html(self.source_html())
 
     def apply_settings(self, settings=None):
         settings = (settings or self.workspace.comms.settings).section('content_editor')
@@ -473,7 +478,7 @@ class ContentPanel(QWidget):
             filename, _ = QFileDialog.getSaveFileName(self, 'Save Content HTML', self.short_name.text() + '.html', 'HTML (*.html *.htm)')
             if filename:
                 try:
-                    Path(filename).write_text(self.source.toPlainText(), encoding='utf-8')
+                    Path(filename).write_text(self.source_html(), encoding='utf-8')
                 except OSError as error:
                     self.error(str(error))
         self.capture(save)

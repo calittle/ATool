@@ -155,6 +155,28 @@ class ConditionEvaluatorTests(unittest.TestCase):
         self.assertTrue(ConditionEvaluator(bare_paths_require_match=False)._evaluate_document_condition(fixed, payload))
         self.assertFalse(ConditionEvaluator(bare_paths_require_match=False)._evaluate_document_condition(f'!({optin})', payload))
 
+    def test_missing_suppressed_bills_does_not_trigger_template(self):
+        path = '@.billPrint.billDetails.cmElements.suppressedBillsInfo.billInfo.billDate'
+        condition = f'$[?({path} empty true)]'
+        session = PackageSession.from_payload({
+            'Documents': [{'$$Id': 'Notice', 'Condition': condition}], 'Fields': [],
+        })
+        for elements, reason in (
+            ({}, 'parent path missing'),
+            ({'suppressedBillsInfo': {}}, 'parent path missing'),
+            ({'suppressedBillsInfo': {'billInfo': {}}}, 'missing leaf path'),
+        ):
+            with self.subTest(elements=elements):
+                payload = {'billPrint': {'billDetails': {'cmElements': elements}}}
+                session.map_data(payload, 'bill.json')
+                document = session.documents[0]
+                self.assertFalse(document['triggered'])
+                clause = session.document_details(document)['children'][0]
+                self.assertFalse(clause['passed'])
+                self.assertIn(reason, ' '.join(clause['details']))
+                self.assertTrue(ConditionEvaluator()._evaluate_document_condition(
+                    condition, payload, comms_compatible=False))
+
     def test_misplaced_root_marker_cannot_trigger_content_with_iterator_rows(self):
         path = '$.billPrint.$.billPrint.billDetails.cmElements.consumptionRemarks'
         payload = {'billPrint': {'billDetails': {'cmElements': {

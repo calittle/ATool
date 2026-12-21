@@ -556,6 +556,29 @@ class PreviewTests(unittest.TestCase):
         self.assertNotIn('Preview debug', activity)
         self.assertNotIn('debug-only stderr', activity)
 
+    def test_debug_render_can_run_with_logging_disabled_alongside_json(self):
+        settings = self.window.comms.settings
+        settings.payload['diagnostics']['debug_logging'] = False
+        dialog = PreviewDialog(self.window)
+        self.addCleanup(dialog.close)
+        dialog.input.setText(str(self.source))
+        dialog.renders['PDF'].setChecked(False)
+        dialog.renders['JSON'].setChecked(True)
+        dialog.renders['DEBUG'].setChecked(True)
+        dialog.submit()
+
+        normal, debug = [call['args'] for call in self.calls]
+        self.assertEqual(settings.get('last_preview_render_types'), ['JSON', 'DEBUG'])
+        self.assertNotIn('--verbose', debug)
+        self.assertNotIn('debug_preview.mjs', ' '.join(settings.command(normal)))
+        self.assertIn('debug_preview.mjs', ' '.join(settings.command(debug)))
+        self.assertFalse(settings.payload['diagnostics']['debug_logging'])
+        output = debug[debug.index('--output') + 1]
+        self.assertTrue(output.endswith('-debug.json'))
+        with patch.object(self.window, 'open_output_file') as opener:
+            self.complete(CommandResult(0, f'Preview written [JSON] to {output}', '', None))
+        opener.assert_called_once_with('DEBUG', output)
+
     def test_debug_preview_reads_error_response_and_handles_missing_sidecar(self):
         self.window.comms.settings.payload['diagnostics']['debug_logging'] = True
         response = self.root/'preview.response.error.500.json'

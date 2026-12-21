@@ -138,13 +138,14 @@ class ContentTests(unittest.TestCase):
         panel.description.setText('Description')
         panel.version_description.setText('Version description')
         panel.effective_date.setText('2026-10-08')
-        panel.source.setPlainText('<p>Exact upload</p>')
+        html = '<p class="notice" style="letter-spacing: .08em">應付\u00a0金額</p>'
+        panel.source.setPlainText(html)
         self.assertTrue(panel.save_button.isEnabled())
         with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes):
             panel.submit_save()
         create = self.calls[-1]['args']
         upload = Path(create[create.index('--html') + 1])
-        self.assertEqual('<p>Exact upload</p>', upload.read_text())
+        self.assertEqual(html.encode('utf-8'), upload.read_bytes())
         self.assertEqual(['content', 'create', 'NewLetter', '--config-id', '42'], create[:5])
         self.assertIn('--effective-date', create)
         self.assertNotIn('--version-desc', create)
@@ -158,6 +159,7 @@ class ContentTests(unittest.TestCase):
             panel.submit_save()
         save = self.calls[-1]['args']
         upload = Path(save[save.index('--html') + 1])
+        self.assertEqual(html.encode('utf-8'), upload.read_bytes())
         self.assertEqual(['content', 'save', 'NewLetter', '1.0'], save[:4])
         self.assertIn('--version-desc', save)
         self.assertNotIn('--effective-date', save)
@@ -169,6 +171,7 @@ class ContentTests(unittest.TestCase):
             panel.create_version('2.0', '2026-10-09')
         version = self.calls[-1]['args']
         upload = Path(version[version.index('--html') + 1])
+        self.assertEqual(html.encode('utf-8'), upload.read_bytes())
         self.assertEqual(['content', 'version', 'NewLetter', '2.0', '--config-id', '42', '--from-version', '1.0'], version[:8])
         self.assertNotIn('--timeout', version)
         self.complete(2, {'success': True})

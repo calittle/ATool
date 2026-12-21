@@ -351,6 +351,7 @@ class WorkspaceContextMenus(QObject):
             proxy(menu, w.package_actions['Edit Package Condition'], enabled=single)
             command(menu, 'Always Trigger', panel.always_trigger.click, single and panel.always_trigger.isEnabled(), checked=record.get('always_trigger', False))
             menu.addSeparator()
+            proxy(menu, w.document_styles_action, enabled=single)
             proxy(menu, w.document_model_action, 'Open Model', single)
             proxy(menu, w.model_actions['Generate'], 'Regenerate Model', single)
             proxy(menu, w.resolve_action, enabled=single)

@@ -359,9 +359,7 @@ class ConditionEvaluator:
             parent_path = self._get_empty_check_parent_path(normalized_full_path)
             parent_values = self._extract_values_by_path(data_payload, parent_path)
             if len(parent_values) == 0:
-                if comms_compatible and expect_empty and self._path_has_filter(normalized_full_path):
-                    return False
-                return expect_empty
+                return expect_empty and not comms_compatible
 
             full_values = self._extract_values_by_path(data_payload, normalized_full_path)
             is_empty = len(full_values) == 0

@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QDialog, QDialogBut
                               QTableWidgetItem, QTreeWidget, QTreeWidgetItem, QVBoxLayout)
 
 from .file_identifier import apply_plan, blank_profile, plan_files, validate_profiles
+from .data_actions import XmlConversionDialog
 from .grids import configure_grid
 from .session import read_json
 
@@ -273,7 +274,7 @@ class FileIdentifierDialog(QDialog):
         self.setWindowTitle('Identify Files')
         self.resize(1200, 750)
         layout = QVBoxLayout(self)
-        label = QLabel('Identify each JSON using saved package profiles, then review before renaming. '
+        label = QLabel('Convert XML to JSON, then use saved package profiles to identify files and review names. '
                        'Dates use file modification time unless the profile specifies a generation timestamp. '
                        'Review rows start unchecked; unresolved files cannot be renamed.')
         label.setWordWrap(True)
@@ -286,6 +287,10 @@ class FileIdentifierDialog(QDialog):
             button.clicked.connect(handler)
             buttons.addWidget(button)
             self.controls.append(button)
+        self.convert_button = QPushButton('Convert XML…')
+        self.convert_button.clicked.connect(self.convert_xml)
+        self.convert_button.setEnabled(False)
+        buttons.insertWidget(2, self.convert_button)
         layout.addLayout(buttons)
         self.deduplicate = QCheckBox('Keep one identical copy; archive duplicates in a backup folder when applied')
         self.deduplicate.setChecked(True)
@@ -340,7 +345,8 @@ class FileIdentifierDialog(QDialog):
         self.rows = []
         self.tree.clear()
         for path in self.paths:
-            item = QTreeWidgetItem([Path(path).name, '', '', '', '', '', 'Not scanned'])
+            status = 'Ready to convert' if Path(path).suffix.lower() == '.xml' else 'Not scanned'
+            item = QTreeWidgetItem([Path(path).name, '', '', '', '', '', status])
             item.setData(0, ROLE + 1, path)
             item.setToolTip(0, path)
             self.tree.addTopLevelItem(item)
@@ -350,23 +356,53 @@ class FileIdentifierDialog(QDialog):
         self.export_button.setEnabled(False)
 
     def set_paths(self, paths, *, folder=None):
-        self.paths = sorted({str(Path(path).expanduser().absolute()) for path in paths})
+        self.paths = sorted({str(Path(path).expanduser().absolute()) for path in paths
+                             if Path(path).suffix.lower() in ('.json', '.xml')})
         folders = [str(Path(folder).expanduser().absolute())] if folder else sorted({str(Path(path).parent) for path in self.paths})
-        count = f'{len(self.paths)} JSON files selected.'
+        xml_count = len(self.xml_paths())
+        count = f'{len(self.paths) - xml_count} JSON files and {xml_count} XML files selected.'
         location = ('Folder: ' if len(folders) == 1 else 'Folders: ') + '; '.join(folders) if folders else ''
         self.selection.setText(location + '\n' + count if location else count)
         self.invalidate()
-        self.status.setText('Configure package profiles, then scan to preview names.')
+        self.convert_button.setEnabled(bool(xml_count))
+        self.status.setText('Convert selected XML files to JSON.' if xml_count
+                            else 'Configure package profiles, then scan to preview names.')
 
     def select_files(self):
-        paths, _ = QFileDialog.getOpenFileNames(self, 'Select Input Files', '', 'JSON (*.json *.JSON)')
+        paths, _ = QFileDialog.getOpenFileNames(self, 'Select Input Files', '',
+                                               'JSON and XML (*.json *.JSON *.xml *.XML)')
         if paths:
             self.set_paths(paths)
 
     def select_folder(self):
-        path = QFileDialog.getExistingDirectory(self, 'Select Folder of Input JSON Files')
+        path = QFileDialog.getExistingDirectory(self, 'Select Folder of Input Files')
         if path:
-            self.set_paths((p for p in Path(path).iterdir() if p.is_file() and p.suffix.lower() == '.json'), folder=path)
+            try:
+                self.set_paths((p for p in Path(path).iterdir() if p.is_file()), folder=path)
+            except OSError as error:
+                self.status.setText(str(error))
+
+    def xml_paths(self):
+        return [path for path in self.paths if Path(path).suffix.lower() == '.xml']
+
+    def convert_xml(self):
+        if self.busy or not (sources := self.xml_paths()):
+            return
+        self.conversion_dialog = XmlConversionDialog(self.workspace, sources=sources, parent=self,
+                                                     on_converted=self.xml_converted)
+        self.conversion_dialog.open()
+
+    def xml_converted(self, converted, generated, errors, cancelled):
+        completed = set(map(str, converted))
+        self.set_paths([path for path in self.paths if path not in completed] + generated)
+        summary = f'Generated {len(generated)} JSON files from {len(converted)} XML files.'
+        if cancelled:
+            summary += ' Conversion stopped.'
+        if errors:
+            summary += f' {len(errors)} conversion issues. See the conversion log.'
+        if generated:
+            summary += ' Use Scan / Preview to identify the JSON files.'
+        self.status.setText(summary)
 
     def edit_profiles(self):
         cache_dir = self.workspace.comms.settings.get('comms_cache_dir', '') or ''
@@ -382,15 +418,18 @@ class FileIdentifierDialog(QDialog):
         self.busy = busy
         for control in [*self.controls, self.deduplicate, self.tree]:
             control.setEnabled(not busy)
+        self.convert_button.setEnabled(not busy and bool(self.xml_paths()))
         self.apply_button.setEnabled(not busy and bool(self.rows))
         self.export_button.setEnabled(not busy and bool(self.rows))
 
     def scan(self):
-        if not self.paths:
-            self.status.setText('Select JSON files or a folder first.')
+        paths = [path for path in self.paths if Path(path).suffix.lower() == '.json']
+        if not paths:
+            self.status.setText('Convert the selected XML files before scanning.' if self.xml_paths()
+                                else 'Select JSON or XML files or a folder first.')
             return
         self.invalidate()
-        paths, profiles = list(self.paths), copy.deepcopy(self.profiles)
+        profiles = copy.deepcopy(self.profiles)
         deduplicate = self.deduplicate.isChecked()
         self.set_busy(True)
         self.status.setText('Identifying packages and evaluating scenario clauses…')
@@ -421,8 +460,11 @@ class FileIdentifierDialog(QDialog):
         self.apply_button.setEnabled(bool(self.rows))
         self.export_button.setEnabled(bool(self.rows))
         flagged = sum(row['status'] in ('Review', 'Error', 'Unresolved') for row in self.rows)
-        self.status.setText(f'{len(self.rows)} files scanned; {flagged} flagged for review. '
-                            'Double-click a proposed filename to edit it. Check reviewed rows to include them.')
+        status = (f'{len(self.rows)} files scanned; {flagged} flagged for review. '
+                  'Double-click a proposed filename to edit it. Check reviewed rows to include them.')
+        if xml_count := len(self.xml_paths()):
+            status += f' XML files awaiting conversion: {xml_count}.'
+        self.status.setText(status)
         if self.rows:
             self.tree.setCurrentItem(self.tree.topLevelItem(0))
 
@@ -440,7 +482,9 @@ class FileIdentifierDialog(QDialog):
             self.details.clear()
             return
         if item.data(0, ROLE) is None:
-            self.details.setPlainText('File: ' + item.data(0, ROLE + 1) + '\nNot scanned. Run Scan / Preview to identify this file.')
+            path = item.data(0, ROLE + 1)
+            action = 'Use Convert XML to generate JSON.' if Path(path).suffix.lower() == '.xml' else 'Run Scan / Preview to identify this file.'
+            self.details.setPlainText(f'File: {path}\n{action}')
             return
         row = self.rows[item.data(0, ROLE)]
         profile = row.get('profile', {})
@@ -487,9 +531,10 @@ class FileIdentifierDialog(QDialog):
         if error:
             self.status.setText(error)
             return
-        self.paths = []
+        self.paths = self.xml_paths()
         self.invalidate()
-        self.selection.setText('Operation complete. Select files again to run another preview.')
+        self.selection.setText(f'XML files awaiting conversion: {len(self.paths)}.' if self.paths
+                               else 'Operation complete. Select files again to run another preview.')
         self.status.setText('Renames verified. Recovery manifest: ' + str(result))
 
     def closeEvent(self, event):

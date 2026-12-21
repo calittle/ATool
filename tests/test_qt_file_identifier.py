@@ -4,13 +4,15 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from PySide6.QtCore import QSettings, Qt
 from PySide6.QtWidgets import QApplication, QMessageBox, QWidget
 
 from atool_qt.file_identifier_dialog import (FileIdentifierDialog, IdentifierProfileDialog,
                                              IdentifierProfilesDialog, PROFILE_KEY)
+from atool_qt.occs import CommandResult
+from atool_qt.user_settings import UserSettings
 from tests import test_file_identifier as fixtures
 
 
@@ -72,6 +74,52 @@ class IdentifierInterfaceTests(unittest.TestCase):
         self.assertFalse(self.dialog.apply_button.isEnabled())
         self.assertEqual([], self.dialog.rows)
         self.assertIn('Renames verified', self.dialog.status.text())
+
+    def test_bulk_conversion_adds_generated_json_and_keeps_failed_xml_selected(self):
+        root = self.fixture.root
+        existing = self.fixture.bill('a.json')
+        xml, bad = root / 'a.XML', root / 'broken.xml'
+        xml.write_text('<bill/>')
+        bad.write_text('<broken')
+        xsd = root / 'schema.xsd'
+        xsd.touch()
+        settings = UserSettings(root / 'user.json')
+        settings.payload['occs'].update(use_static_xsd_conversion=True, static_xsd_path=str(xsd))
+        submit = Mock(side_effect=lambda *args, **kwargs: Mock(done=True))
+        self.workspace.comms = SimpleNamespace(settings=settings, submit=submit)
+        with patch('atool_qt.file_identifier_dialog.QFileDialog.getExistingDirectory', return_value=str(root)):
+            self.dialog.select_folder()
+        self.assertEqual([str(xml), str(bad)], self.dialog.xml_paths())
+        self.assertTrue(self.dialog.convert_button.isEnabled())
+        self.dialog.convert_xml()
+        conversion = self.dialog.conversion_dialog
+        self.addCleanup(conversion.close)
+        conversion.run_conversion()
+        command, completed = submit.call_args.args
+        self.assertEqual(str(xml), command[command.index('--input') + 1])
+        self.assertEqual(str(xsd), command[command.index('--xsd') + 1])
+        output = Path(command[command.index('--output') + 1])
+        self.assertEqual(root, output.parent.parent)
+        self.assertTrue(output.parent.name.startswith('Converted JSON-'))
+        first, second = [output.with_name(f'{output.stem}-{suffix}.json') for suffix in ('one', 'two')]
+        for path in (first, second):
+            path.write_bytes(existing.read_bytes())
+        completed(CommandResult(0, f'Converted XML to JSON [billId=1]: {first}\n'
+                                   f'Converted XML to JSON [billId=2]: {second}', '', None))
+        command, completed = submit.call_args.args
+        self.assertEqual(str(bad), command[command.index('--input') + 1])
+        completed(CommandResult(1, '', 'Malformed XML', None))
+        self.assertIn('Malformed XML', conversion.log.toPlainText())
+        conversion.close()
+        self.assertEqual([str(bad)], self.dialog.xml_paths())
+        self.assertEqual(xml.stat().st_mtime_ns, first.stat().st_mtime_ns)
+        self.assertEqual('<bill/>', xml.read_text())
+        self.assertEqual(existing.read_bytes(), second.read_bytes())
+        self.dialog.deduplicate.setChecked(False)
+        self.dialog.scan()
+        self.assertIn(str(existing), {row['source'] for row in self.dialog.rows})
+        self.assertTrue({str(first), str(second)} <= {row['source'] for row in self.dialog.rows})
+        self.assertIn('XML files awaiting conversion: 1.', self.dialog.status.text())
 
     def test_option_changes_require_rescan_and_profile_editor_checks_unique_packages(self):
         self.dialog.set_paths([self.fixture.bill()])

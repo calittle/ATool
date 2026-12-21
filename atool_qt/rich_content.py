@@ -37,7 +37,7 @@ class RichContentEditor(QWebEngineView):
         super().__init__(panel)
         self.panel, self.ready, self.updating_source = panel, False, False
         self.generation = 0
-        self.html = panel.source.toPlainText()
+        self.html = panel.source_html()
         self.context = {'fields': [], 'iterations': []}
         # A private profile avoids persistent browser state and remote content scripts.
         self.profile = QWebEngineProfile(self)

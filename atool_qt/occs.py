@@ -55,6 +55,11 @@ class CommsSettings:
 
     def command(self, args):
         args = [str(arg) for arg in args]
+        content_html_path = None
+        if args[:2] == ['content', 'save'] and '--html' in args[4:]:
+            html_index = args.index('--html', 4)
+            content_html_path = args[html_index + 1]
+            del args[html_index:html_index + 2]
         if args[:1] == ['login'] and '--sso' in args:
             if '--sso-timeout' not in args:
                 args += ['--sso-timeout', str(self.sso_timeout_ms)]
@@ -62,10 +67,18 @@ class CommsSettings:
             if browser and '--browser-executable' not in args:
                 args += ['--browser-executable', str(Path(browser).expanduser())]
         alias = str(self.get('session_alias', '') or '').strip()
-        if args and alias and '--session' not in args and args[0] in {'field-usage', 'package', 'content', 'compare', 'preview', 'convertxml', 'list-configs', 'list-emails', 'list-email-routes', 'create-config'}:
+        if args and alias and '--session' not in args and args[0] in {'field-usage', 'package', 'content', 'document', 'compare', 'preview', 'convertxml', 'list-configs', 'list-emails', 'list-email-routes', 'create-config'}:
             args = [args[0], '--session', alias, *args[1:]]
         runtime = bundled_runtime()
         node = str(runtime / 'node' / ('node.exe' if os.name == 'nt' else 'node')) if runtime else 'node'
+        if args[:1] == ['preview'] and args[-2:] == ['--render-type', 'DEBUG']:
+            cli = Path(shutil.which(self.cli) or self.cli).expanduser().resolve()
+            bridge = Path(__file__).with_name('debug_preview.mjs')
+            return [node, str(bridge), str(cli), *args]
+        if content_html_path is not None:
+            cli = Path(shutil.which(self.cli) or self.cli).expanduser().resolve()
+            bridge = Path(__file__).with_name('content_save.mjs')
+            return [node, str(bridge), str(cli), content_html_path, *args]
         if args[:1] == ['migration-login'] or '--atool-migration-login' in args or '--atool-password-login' in args:
             cli = Path(shutil.which(self.cli) or self.cli).expanduser().resolve()
             bridge = Path(__file__).with_name('migration_login.mjs')
@@ -137,6 +150,10 @@ class CommandJob(QObject):
         self.timer = QTimer(self)
         self.timer.setSingleShot(True)
         self.timeout_ms = timeout_ms or settings.timeout_ms + 30000
+        self.batch_conversion = (
+            args[:1] == ['convertxml'] and '--input' in args[:-1]
+            and Path(args[args.index('--input') + 1]).is_dir()
+        )
         self.stdout = bytearray()
         self.stderr = bytearray()
         self.stderr_display_pending = ''
@@ -233,6 +250,9 @@ class CommandJob(QObject):
             return
         chunk = bytes(self.process.readAllStandardOutput())
         self.stdout.extend(chunk)
+        if chunk and self.batch_conversion and self.timer.isActive():
+            # The CLI applies its request timeout to each conversion in the batch.
+            self.timer.start()
         if self.phase == 'original' and self.args[:1] != ['login']:
             self.output.emit(chunk.decode('utf-8', errors='replace'))
 
@@ -453,7 +473,7 @@ class CommsService(QObject):
         if args[:1] == ['login']:
             return 'login:' + option('--session')
         config = option('--config-id')
-        if config and ((args[:1] == ['package'] and 'save' in args) or args[:1] in (['content'], ['close-config'])):
+        if config and ((args[:1] == ['package'] and 'save' in args) or args[:1] in (['content'], ['document'], ['close-config'])):
             return 'config:' + config
         if args[:1] == ['migrate']:
             return 'migration:' + option('--source-session') + ':' + option('--target-session')

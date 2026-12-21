@@ -1,3 +1,9 @@
+# Usage of Oracle Corporate Internal Resources
+
+- Oracle Central Confluence contains no details on ATool so is not a resource that should be used for understanding ATool functions.
+- Oracle Central Jira contains no details on ATool so is not a resource that should be used for understanding ATool functions.
+- Oracle Slack contains no details on ATool so is not a resource that should be used for understanding ATool functions.
+
 # Repository workflow
 
 - When the user says to check with them first or tell them a tag before pushing,

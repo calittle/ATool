@@ -4,7 +4,10 @@ from __future__ import annotations
 import copy
 import json
 import re
+import tempfile
 from datetime import date, datetime
+from os import utime
+from os.path import expanduser
 from pathlib import Path
 from xml.etree import ElementTree
 
@@ -36,15 +39,19 @@ def xml_bill_ids(path):
     return result
 
 
-def conversion_args(settings, xml_path, reroot='', bill_id=''):
-    xml_path = Path(xml_path).expanduser()
-    if not xml_path.is_file():
-        raise ValueError('Select an existing XML file.')
-    args = ['convertxml', '--input', str(xml_path), '--output', str(xml_path.with_suffix('.json')),
+def conversion_args(settings, xml_path, reroot='', bill_id='', *, allow_directory=True):
+    path_text = str(xml_path)
+    xml_path = Path(expanduser(path_text)).absolute()
+    is_batch = bool(path_text.strip()) and allow_directory and xml_path.is_dir()
+    if not is_batch and not xml_path.is_file():
+        target = 'XML file or folder' if allow_directory else 'XML file'
+        raise ValueError(f'Select an existing {target}.')
+    output = xml_path if is_batch else xml_path.with_suffix('.json')
+    args = ['convertxml', '--input', str(xml_path), '--output', str(output),
             '--timeout', str(settings.timeout_ms)]
     if reroot.strip():
         args += ['--reroot', reroot.strip()]
-    if bill_id.strip() and bill_id.strip().casefold() != 'all':
+    if not is_batch and bill_id.strip() and bill_id.strip().casefold() != 'all':
         args += ['--extract', bill_id.strip() if '=' in bill_id else f'billId={bill_id.strip()}']
     if settings.get('use_static_xsd_conversion', False):
         xsd = Path(str(settings.get('static_xsd_path', '') or '')).expanduser()
@@ -54,14 +61,18 @@ def conversion_args(settings, xml_path, reroot='', bill_id=''):
     return args
 
 
-def converted_paths(stdout, output):
+def converted_paths(stdout, output, *, is_batch=False, include_default=True):
     paths = []
+    directory = output if is_batch else output.parent
     for line in stdout.splitlines():
-        match = re.search(r'Converted XML to JSON(?:\s+\[[^\]]+\])?:\s+(.+\.json)\s*$', line)
+        line = re.sub(r'\x1b\[[0-9;]*m', '', line)
+        match = re.search(r'Converted XML to JSON(?:\s+\[.*?\])?:\s+(.+\.json)\s*$', line)
         if match:
             candidate = Path(match.group(1).strip()).expanduser()
-            paths.append(candidate if candidate.is_absolute() else output.parent / candidate)
-    return list(dict.fromkeys([*paths, output]))
+            paths.append(candidate if candidate.is_absolute() else directory / candidate)
+    if not is_batch and include_default:
+        paths.append(output)
+    return list(dict.fromkeys(paths))
 
 
 class LocalJob(QThread):
@@ -80,9 +91,11 @@ class LocalJob(QThread):
 
 
 class XmlConversionDialog(QDialog):
-    def __init__(self, workspace, map_after=False):
-        super().__init__(workspace)
+    def __init__(self, workspace, map_after=False, *, sources=(), on_converted=None, parent=None):
+        super().__init__(parent or workspace)
         self.workspace, self.map_after, self.job = workspace, map_after, None
+        self.sources = tuple(Path(source) for source in sources)
+        self.on_converted = on_converted
         self.source_session = workspace.session
         self.setWindowTitle('Convert and Map' if map_after else 'Convert XML')
         self.resize(700, 340)
@@ -96,13 +109,21 @@ class XmlConversionDialog(QDialog):
         self.bill.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.bill.addItem('All')
         row = QHBoxLayout()
-        row.addWidget(self.xml, 1)
-        browse = QPushButton('Browse…')
-        browse.clicked.connect(self.browse)
-        row.addWidget(browse)
-        form.addRow('XML File', row)
+        if self.sources:
+            form.addRow('XML Files', QLabel(f'{len(self.sources)} selected'))
+        else:
+            row.addWidget(self.xml, 1)
+            browse = QPushButton('Browse…')
+            browse.clicked.connect(self.browse)
+            row.addWidget(browse)
+            if not map_after:
+                folder = QPushButton('Select Folder…')
+                folder.clicked.connect(lambda: self.browse(select_directory=True))
+                row.addWidget(folder)
+            form.addRow('XML File' if map_after else 'XML File or Folder', row)
         form.addRow('Reroot (auto)', self.reroot)
-        form.addRow('Bill ID', self.bill)
+        if not self.sources:
+            form.addRow('Bill ID', self.bill)
         self.login_targets, current = saved_login_targets()
         self.session_alias = QComboBox()
         self.session_alias.setEditable(True)
@@ -111,15 +132,10 @@ class XmlConversionDialog(QDialog):
         login_row=QHBoxLayout()
         login_row.addWidget(self.session_alias,1)
         self.password_login_button=QPushButton('Password Login…')
+        self.password_login_button.setEnabled(not workspace.comms.settings.get('use_static_xsd_conversion', False))
         self.password_login_button.clicked.connect(self.configure_password_login)
         login_row.addWidget(self.password_login_button)
         form.addRow('Comms session', login_row)
-        self.login_info = QLabel()
-        self.login_info.setTextFormat(Qt.TextFormat.PlainText)
-        self.login_info.setWordWrap(True)
-        form.addRow(self.login_info)
-        self.session_alias.currentTextChanged.connect(self.update_login_info)
-        self.update_login_info()
         layout.addLayout(form)
         self.status = QLabel()
         self.status.setWordWrap(True)
@@ -133,33 +149,16 @@ class XmlConversionDialog(QDialog):
         self.cancel_button.setEnabled(False)
         for button in (self.run_button, self.cancel_button):
             buttons.addWidget(button)
+        if self.sources:
+            close = QPushButton('Close')
+            close.clicked.connect(self.reject)
+            buttons.addWidget(close)
         layout.addLayout(buttons)
         self.run_button.clicked.connect(self.run_conversion)
         self.cancel_button.clicked.connect(lambda: self.job.cancel() if self.job else None)
+        self.xml.textChanged.connect(self.update_bill_availability)
         self.xml.editingFinished.connect(self.refresh_bill_ids)
         self.finished.connect(lambda: self.job.cancel() if self.job and not self.job.done else None)
-
-    def update_login_info(self):
-        target = self.login_targets.get(self.session_alias.currentText().strip(), {})
-        self.password_login_button.setEnabled(not self.workspace.comms.settings.get('use_static_xsd_conversion', False))
-        if self.workspace.comms.settings.get('use_static_xsd_conversion', False):
-            text = 'Local XSD conversion does not require a Comms login.'
-            self.password_login_button.setEnabled(False)
-        elif target.get('authType') == 'sso':
-            text = 'This session uses SSO. Oracle-hosted conversion uses a separate Password Login shared with migration, without replacing SSO.'
-            self.password_login_button.setEnabled(True)
-        elif target:
-            text = 'This session uses password login for Oracle-hosted conversion.'
-        else:
-            text = 'Select a Comms environment. Password Login lets you enter or reuse separate credentials for Oracle-hosted conversion.'
-        if self.password_login_button.isEnabled():
-            try:
-                login=selected_password_login(self.workspace.comms,self.session_alias.currentText().strip())
-                if login is not None:
-                    text=f"Separate password login: {login['username']}. Shared with migration; normal Comms sessions stay unchanged."
-            except ValueError:
-                text='Use Password Login to enter or repair the separate password credentials for this environment.'
-        self.login_info.setText(text)
 
     def configure_password_login(self):
         alias=self.session_alias.currentText().strip()
@@ -169,28 +168,44 @@ class XmlConversionDialog(QDialog):
         target=self.login_targets.get(alias,{})
         dialog=MigrationLoginDialog(self.workspace,alias,source_uses_sso=target.get('authType')=='sso',purpose='conversion')
         accepted=dialog.exec()==QDialog.DialogCode.Accepted
-        self.update_login_info()
         if accepted:
             self.status.setText('Password login selected for XML conversion.' if dialog.credentials is not None else 'Using the normal password session for XML conversion.')
         return accepted
 
-    def browse(self, *, initial=False):
+    def reject(self):
+        if self.sources and self.job and not self.job.done:
+            self.job.cancel()
+            return
+        super().reject()
+
+    def browse(self, *, initial=False, select_directory=False):
         settings = self.workspace.settings
         directory = settings.value('lastConversionDirectory', '') or settings.value('lastMappingDirectory', '')
         if not directory:
             previous = settings.value('lastDataFile', '')
             directory = str(Path(previous).expanduser().parent) if previous else ''
-        selected, _ = QFileDialog.getOpenFileName(self, 'Select XML File', directory, 'XML (*.xml *.XML);;All Files (*)')
+        if select_directory:
+            selected = QFileDialog.getExistingDirectory(self, 'Select XML Folder', directory)
+        else:
+            selected, _ = QFileDialog.getOpenFileName(self, 'Select XML File', directory, 'XML (*.xml *.XML);;All Files (*)')
         if selected:
-            settings.setValue('lastConversionDirectory', str(Path(selected).expanduser().resolve().parent))
+            path = Path(selected).resolve()
+            settings.setValue('lastConversionDirectory', str(path if select_directory else path.parent))
             self.xml.setText(selected)
             self.refresh_bill_ids()
         elif initial:
             self.reject()
 
+    def update_bill_availability(self, text):
+        is_directory = bool(text.strip()) and Path(expanduser(text)).is_dir()
+        if is_directory:
+            self.bill.clear()
+            self.bill.addItem('All')
+        self.bill.setEnabled(not is_directory)
+
     def refresh_bill_ids(self):
         try:
-            path = Path(self.xml.text()).expanduser()
+            path = Path(expanduser(self.xml.text()))
             values = xml_bill_ids(path) if path.is_file() else []
         except OSError as error:
             self.status.setText(str(error))
@@ -203,7 +218,9 @@ class XmlConversionDialog(QDialog):
     def run_conversion(self):
         private_input=None
         try:
-            args = conversion_args(self.workspace.comms.settings, self.xml.text(), self.reroot.text(), self.bill.currentText())
+            input_path = next((path for path in self.sources if path.is_file()), '') if self.sources else self.xml.text()
+            args = conversion_args(self.workspace.comms.settings, input_path, self.reroot.text(),
+                                   self.bill.currentText(), allow_directory=not (self.map_after or self.sources))
             alias = self.session_alias.currentText().strip()
             if alias:
                 args += ['--session', alias]
@@ -230,12 +247,20 @@ class XmlConversionDialog(QDialog):
             self.status.setText(str(error))
             return
         output = Path(args[args.index('--output') + 1])
-        if self.bill.currentText().casefold() == 'all' and self.bill.count() > 2:
+        source = Path(args[args.index('--input') + 1])
+        is_batch = source.is_dir()
+        if not is_batch and self.bill.currentText().casefold() == 'all' and self.bill.count() > 2:
             if QMessageBox.question(self, self.windowTitle(), f'File contains {self.bill.count() - 1} Bill IDs. Convert all?') != QMessageBox.StandardButton.Yes:
                 return
-        if output.exists() and QMessageBox.question(self, self.windowTitle(), f'Overwrite {output}?') != QMessageBox.StandardButton.Yes:
+        overwrite = ''
+        if not self.sources:
+            if is_batch and any(path.suffix.casefold() == '.json' for path in output.rglob('*') if path.is_file()):
+                overwrite = f'Conversion may overwrite matching JSON files in {output} and its subfolders. Continue?'
+            elif not is_batch and output.exists():
+                overwrite = f'Overwrite {output}?'
+        if overwrite and QMessageBox.question(self, self.windowTitle(), overwrite) != QMessageBox.StandardButton.Yes:
             return
-        self.workspace.settings.setValue('lastConversionDirectory', str(Path(self.xml.text()).expanduser().resolve().parent))
+        self.workspace.settings.setValue('lastConversionDirectory', str(source.resolve() if is_batch else source.resolve().parent))
         self.run_button.setEnabled(False)
         self.password_login_button.setEnabled(False)
         self.session_alias.setEnabled(False)
@@ -243,10 +268,63 @@ class XmlConversionDialog(QDialog):
         self.status.setText('Converting XML…')
         self.log.clear()
         private_options={'private_input':private_input} if private_input is not None else {}
-        self.job = self.workspace.comms.submit(args, lambda result: self.conversion_finished(result, output),**private_options)
+        if self.sources:
+            self.convert_selected(args, private_options)
+            return
+        self.job = self.workspace.comms.submit(
+            args, lambda result: self.conversion_finished(result, output, is_batch=is_batch), **private_options)
         self.job.output.connect(self.log.insertPlainText)
 
-    def conversion_finished(self, result, output):
+    def convert_selected(self, args, private_options):
+        input_index, output_index = args.index('--input') + 1, args.index('--output') + 1
+        pending = iter(enumerate(self.sources, 1))
+        folders, generated, converted, errors = {}, [], [], []
+
+        def advance(cancelled=False):
+            for index, source in pending:
+                if cancelled:
+                    break
+                try:
+                    timestamp = source.stat()
+                    if source.parent not in folders:
+                        folders[source.parent] = Path(tempfile.mkdtemp(prefix='Converted JSON-', dir=source.parent))
+                    output = folders[source.parent] / f'{index:03d}-{source.stem}.json'
+                except OSError as error:
+                    errors.append(f'{source}: {error}')
+                    continue
+                command = list(args)
+                command[input_index], command[output_index] = str(source), str(output)
+                self.status.setText(f'Converting {index} of {len(self.sources)} · {source.name}')
+                self.job = self.workspace.comms.submit(command,
+                    lambda result: finished(result, source, output, timestamp), **private_options)
+                self.job.output.connect(self.log.insertPlainText)
+                return
+            self.cancel_button.setEnabled(False)
+            self.on_converted(converted, generated, errors, cancelled)
+            if errors and not cancelled:
+                self.log.appendPlainText('\n'.join(errors))
+                self.status.setText(f'Generated {len(generated)} JSON files. See the log for conversion errors.')
+            elif self.isVisible():
+                self.accept()
+
+        def finished(result, source, output, timestamp):
+            paths = [path for path in converted_paths(result.stdout, output, include_default=result.successful)
+                     if path.is_file()]
+            for path in paths:
+                try:
+                    utime(path, ns=(timestamp.st_atime_ns, timestamp.st_mtime_ns))
+                except OSError as error:
+                    errors.append(f'{path}: Could not preserve the XML file date: {error}')
+            generated.extend(paths)
+            if result.successful and paths:
+                converted.append(source)
+            elif not result.cancelled:
+                errors.append(f'{source}: {result.message if not result.successful else "No JSON file was generated."}')
+            advance(result.cancelled)
+
+        advance()
+
+    def conversion_finished(self, result, output, *, is_batch=False):
         self.run_button.setEnabled(True)
         self.password_login_button.setEnabled(not self.workspace.comms.settings.get('use_static_xsd_conversion',False))
         self.session_alias.setEnabled(True)
@@ -254,7 +332,7 @@ class XmlConversionDialog(QDialog):
         if not result.successful:
             self.status.setText(result.message)
             return
-        paths = [path for path in converted_paths(result.stdout, output) if path.is_file()]
+        paths = [path for path in converted_paths(result.stdout, output, is_batch=is_batch) if path.is_file()]
         if not paths:
             self.status.setText('Conversion completed, but no generated JSON file was found.')
             return

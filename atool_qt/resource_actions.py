@@ -96,6 +96,7 @@ class ResourceModelActions:
         menu.addSeparator()
         menu.addAction(self.action('Search...', self.search_comms_cache))
         menu.addAction(self.action('Compare Versions…', self.compare_versions))
+        menu.addAction(self.action('Edit Document Styles…', lambda: self.edit_document_styles(choose_document=True)))
         menu = self.menuBar().addMenu('&Model')
         self.model_actions = {}
         for title, callback in [('View', lambda: self.document_model(open_after=True)),

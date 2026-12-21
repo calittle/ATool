@@ -1,6 +1,6 @@
 """Manager toolbar behavior and context-sensitive control states."""
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QInputDialog
 from .data_queries import DataQueries
 
 
@@ -12,10 +12,11 @@ class ManagerControlActions:
         self.document_view_action = self.action('Hierarchy View', self.toggle_document_view)
         self.document_model_action = self.action('Model', lambda: self.document_model(open_after=True,
             regenerate=bool(QApplication.keyboardModifiers() & Qt.KeyboardModifier.ShiftModifier)))
+        self.document_styles_action = self.action('Styles…', self.edit_document_styles)
         self.document_model_action.setToolTip('Open the selected document model. Shift-click to regenerate first.')
         self.document_map_action = self.action('Map', self.toggle_mapping)
         self.document_map_action.setToolTip('Map a data file or clear the current map. Shift-click to remap.')
-        toolbar.addActions([self.document_view_action, self.document_model_action, self.resolve_action, self.document_map_action])
+        toolbar.addActions([self.document_view_action, self.document_model_action, self.document_styles_action, self.resolve_action, self.document_map_action])
         # Keep descriptive action names for shortcuts and state handling; buttons
         # use the same compact labels as the original managers.
         labels = {
@@ -29,7 +30,7 @@ class ManagerControlActions:
                 if action.text() in mapping:
                     action.setToolTip(action.toolTip() or action.text())
                     action.setIconText(mapping[action.text()])
-        self.documents.authoring_toolbar.reorder(['Hierarchy View', 'Model', 'Resolve…', 'Map', 'Add', 'Remove', 'Apply'])
+        self.documents.authoring_toolbar.reorder(['Hierarchy View', 'Model', 'Styles…', 'Resolve…', 'Map', 'Add', 'Remove', 'Apply'])
         self.layouts.authoring_toolbar.reorder(['Add Layout', 'Add Content', 'Up', 'Down', 'Add Iteration', 'Add Field', 'Remove', 'Copy', 'Paste', 'Apply', 'Browse Path', 'Evaluate Condition'])
         self.fields.authoring_toolbar.reorder(['Add', 'Remove', 'Copy', 'Paste', 'Apply', 'Browse Path', 'Find Field Usage'])
         for action in self.clauses.authoring_toolbar.actions():
@@ -42,6 +43,27 @@ class ManagerControlActions:
         self.layouts.tree.itemSelectionChanged.connect(self.update_manager_controls)
         self.clauses.tree.currentItemChanged.connect(self.update_manager_controls)
         self.clauses.clause_picker.currentTextChanged.connect(self.update_manager_controls)
+
+    def edit_document_styles(self, *, choose_document=False):
+        from .document_styles import DocumentStylesDialog
+
+        if self.package_busy():
+            return
+        record = self.selected_record('documents') or {}
+        association = record.get('association') or {}
+        short_name = association.get('documentShortName') or record.get('name', '')
+        if choose_document:
+            document, accepted = QInputDialog.getText(
+                self, 'Edit Document Styles', 'Document short name or UUID', text=short_name,
+            )
+            if not accepted:
+                return
+        else:
+            document = association.get('documentConfigUuid') or short_name
+        if document.strip():
+            dialog = DocumentStylesDialog(self, document.strip())
+            dialog.exec()
+            dialog.deleteLater()
 
     def find_field_usage(self):
         from .field_usage import FieldUsageDialog
@@ -85,6 +107,7 @@ class ManagerControlActions:
         self.document_view_action.setIconText('📋')
         self.document_view_action.setEnabled(available)
         self.document_model_action.setEnabled(document_editable)
+        self.document_styles_action.setEnabled(available and bool(document))
         self.trigger_clause_action.setEnabled(trigger_editable)
         self.document_map_action.setText('Clear Map' if self.session and self.session.mapped else 'Map')
         self.document_map_action.setEnabled(available)

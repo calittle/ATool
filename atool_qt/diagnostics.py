@@ -207,19 +207,10 @@ class ConditionDiagnostics(ConditionEvaluator):
             parent_path = self._get_empty_check_parent_path(normalized_path)
             parent_values = self._extract_values_by_path(data_payload, parent_path)
             if len(parent_values) == 0:
-                if comms_compatible and expect_empty and self._path_has_filter(normalized_path):
-                    detail = (
-                        "filtered parent path missing: "
-                        f"{parent_path}; Comms-compatible check treats this as not empty"
-                    )
-                    if parse_issue:
-                        detail = f"{detail}; warning: {parse_issue}"
-                    return (
-                        False,
-                        detail,
-                    )
-                passed = expect_empty
+                passed = expect_empty and not comms_compatible
                 detail = f"parent path missing: {parent_path}"
+                if comms_compatible and expect_empty:
+                    detail += ". Comms requires this path for the empty check."
                 if parse_issue:
                     detail = f"{detail}; warning: {parse_issue}"
                 return passed, detail
