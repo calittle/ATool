@@ -1,5 +1,19 @@
 # ATool Release Notes
 
+## v2.10.2
+
+Changes since the published v2.10.1 release (`5117f02`).
+
+- Convert XML to `<source>-<billId>.json` for single-record XML, one selected
+  bill, or each bill under **All**. Bill IDs retain their leading zeros.
+  **Identify Files** puts each source's converted JSON in its own folder,
+  so outputs can retain the XML filename stem without collisions.
+- Sort Data Manager nodes by **Path** by default, with numeric indexes in
+  order so `[2]` appears before `[10]`.
+- Bundle OCCS CLI v1.6.1 (`95ee90b`), replacing v1.6.0 (`0a75b43`).
+  Its `convertxml --append-bill-id` option adds the bill ID suffix even
+  when conversion produces a single record.
+
 ## v2.10.1
 
 Changes since the published v2.10.0 release (`8f8d2e6`).
