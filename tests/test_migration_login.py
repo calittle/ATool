@@ -92,9 +92,10 @@ export async function convertXmlCommand(opts) {
   const response=await axios.post(source.baseUrl+'/api/oauth2/v1/access',{User:opts.username,Password:opts.password});
   if (opts.extract === 'cancel') { await new Promise(resolve=>setTimeout(resolve,30000)); }
   if (opts.extract === 'fail') throw new Error('Rejected '+opts.password+' '+response.data.AccessToken);
-  if (opts.reroot !== 'customRoot' || opts.extract !== 'billId=one') throw new Error('Lost conversion options');
-  fs.writeFileSync(opts.output,JSON.stringify({customRoot:{billId:'one'}}));
-  console.log('Converted XML to JSON: '+opts.output);
+  if (opts.reroot !== 'customRoot' || opts.extract !== 'billId=one' || opts.appendBillId !== true) throw new Error('Lost conversion options');
+  const output = opts.output.replace(/\\.json$/, '-one.json');
+  fs.writeFileSync(output,JSON.stringify({customRoot:{billId:'one'}}));
+  console.log('Converted XML to JSON: '+output);
   console.warn('Token diagnostic: '+response.data.AccessToken);
   // Simulate the CLI's final token refresh. This must reach only the disposable store.
   fs.writeFileSync(path.join(os.homedir(),'.occs-session.json'),JSON.stringify({token:response.data.AccessToken}));
@@ -448,7 +449,7 @@ await import(BRIDGE_URL);
         xml=self.root/'input.xml'
         xml.write_text('<root><billId>one</billId></root>')
         output=self.root/'converted.json'
-        args=['convertxml','--session','np','--input',str(xml),'--output',str(output),
+        args=['convertxml','--session','np','--input',str(xml),'--output',str(output),'--append-bill-id',
               '--reroot','customRoot','--extract','billId=one','--atool-password-login']
         results=[]
         homes=[]
@@ -476,7 +477,7 @@ await import(BRIDGE_URL);
                 self.assertNotIn('MIGRATION_TOKEN',results[-1].stdout+results[-1].stderr)
                 self.assertFalse(job.login_attempted)
         self.assertTrue(results[0].successful,results[0].message)
-        self.assertEqual({'customRoot':{'billId':'one'}},json.loads(output.read_text()))
+        self.assertEqual({'customRoot':{'billId':'one'}},json.loads(output.with_name('converted-one.json').read_text()))
         self.assertIn('Converted XML to JSON',results[0].stdout)
         self.assertFalse(results[1].successful)
         self.assertTrue(results[2].cancelled)

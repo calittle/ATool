@@ -167,6 +167,7 @@ try {
           sessionKey: key, baseUrl: source.baseUrl, customer: source.customer, region: source.region, tenancy: source.tenancy,
         },
         options: { session: alias, input: option('--input'), output: option('--output'),
+          appendBillId: args.includes('--append-bill-id'),
           timeout: option('--timeout'), reroot: option('--reroot'), extract: option('--extract') },
       }));
       process.exitCode = await completed;

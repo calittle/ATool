@@ -30,6 +30,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError, available_timezones
 from atool_core.email_input import email_recipients, prepare_email_input
 from atool_core.condition_evaluator import ConditionEvaluator
 from atool_core.condition_validation import condition_validation_messages
+from atool_core.conversion import has_bill_named_outputs
 from atool_core.field_path_validation import separator_error, wildcard_concat_error
 from atool_core.jsonpath_recommendations import selector_recommendations
 from atool_core.jsonpath_preflight import length_path_issues, require_valid_length_paths
@@ -20736,9 +20737,9 @@ class AToolApp:
                     return
 
             output_path = self._build_convert_xml_output_path(xml_path)
-            if output_path.exists() and not messagebox.askyesno(
+            if (output_path.is_file() or has_bill_named_outputs(output_path)) and not messagebox.askyesno(
                 dialog_title,
-                f"Output file already exists:\n{output_path}\n\nOverwrite it?",
+                f"Conversion may overwrite matching JSON files for {xml_path.name}. Continue?",
                 parent=dialog,
             ):
                 return
@@ -20749,6 +20750,7 @@ class AToolApp:
                 str(xml_path),
                 "--output",
                 str(output_path),
+                "--append-bill-id",
                 "--timeout",
                 str(self._get_occs_request_timeout_ms()),
             ]
@@ -20881,7 +20883,8 @@ class AToolApp:
             if not candidate.is_absolute():
                 candidate = output_path.parent / candidate
             candidates.append(candidate)
-        candidates.append(output_path)
+        if not candidates:
+            candidates.append(output_path)
 
         seen: set[Path] = set()
         for candidate in candidates:

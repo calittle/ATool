@@ -16,6 +16,7 @@ from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (QApplication, QComboBox, QDateEdit, QDialog, QFileDialog, QFormLayout, QHBoxLayout,
                               QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QSpinBox, QSplitter,
                               QTreeWidget, QTreeWidgetItem, QVBoxLayout)
+from atool_core.conversion import has_bill_named_outputs
 from atool_core.layout_resolver import LayoutResolver, format_report
 from .sample_data import SampleBuilder
 from .grids import configure_grid
@@ -47,7 +48,7 @@ def conversion_args(settings, xml_path, reroot='', bill_id='', *, allow_director
         target = 'XML file or folder' if allow_directory else 'XML file'
         raise ValueError(f'Select an existing {target}.')
     output = xml_path if is_batch else xml_path.with_suffix('.json')
-    args = ['convertxml', '--input', str(xml_path), '--output', str(output),
+    args = ['convertxml', '--input', str(xml_path), '--output', str(output), '--append-bill-id',
             '--timeout', str(settings.timeout_ms)]
     if reroot.strip():
         args += ['--reroot', reroot.strip()]
@@ -70,7 +71,7 @@ def converted_paths(stdout, output, *, is_batch=False, include_default=True):
         if match:
             candidate = Path(match.group(1).strip()).expanduser()
             paths.append(candidate if candidate.is_absolute() else directory / candidate)
-    if not is_batch and include_default:
+    if not paths and not is_batch and include_default:
         paths.append(output)
     return list(dict.fromkeys(paths))
 
@@ -285,8 +286,8 @@ class XmlConversionDialog(QDialog):
         if not self.sources:
             if is_batch and any(path.suffix.casefold() == '.json' for path in output.rglob('*') if path.is_file()):
                 overwrite = f'Conversion may overwrite matching JSON files in {output} and its subfolders. Continue?'
-            elif not is_batch and output.exists():
-                overwrite = f'Overwrite {output}?'
+            elif not is_batch and (output.is_file() or has_bill_named_outputs(output)):
+                overwrite = f'Conversion may overwrite matching JSON files for {source.name}. Continue?'
         if overwrite and QMessageBox.question(self, self.windowTitle(), overwrite) != QMessageBox.StandardButton.Yes:
             return
         self.workspace.settings.setValue('lastConversionDirectory', str(source.resolve() if is_batch else source.resolve().parent))
@@ -307,7 +308,7 @@ class XmlConversionDialog(QDialog):
     def convert_selected(self, args, private_options):
         input_index, output_index = args.index('--input') + 1, args.index('--output') + 1
         pending = iter(enumerate(self.sources, 1))
-        folders, generated, converted, errors = {}, [], [], []
+        generated, converted, errors = [], [], []
 
         def advance(cancelled=False):
             for index, source in pending:
@@ -315,9 +316,8 @@ class XmlConversionDialog(QDialog):
                     break
                 try:
                     timestamp = source.stat()
-                    if source.parent not in folders:
-                        folders[source.parent] = Path(tempfile.mkdtemp(prefix='Converted JSON-', dir=source.parent))
-                    output = folders[source.parent] / f'{index:03d}-{source.stem}.json'
+                    folder = Path(tempfile.mkdtemp(prefix='Converted JSON-', dir=source.parent))
+                    output = folder / source.with_suffix('.json').name
                 except OSError as error:
                     errors.append(f'{source}: {error}')
                     continue

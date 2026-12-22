@@ -121,6 +121,7 @@ class DataActionTests(unittest.TestCase):
             self.assertEqual(['one', 'two'], xml_bill_ids(xml))
             settings = CommsSettings(root / 'nonexistent.json')
             args = conversion_args(settings, xml, 'root', 'two')
+            self.assertIn('--append-bill-id', args)
             self.assertEqual('billId=two', args[args.index('--extract') + 1])
             self.assertIn('--reroot', args)
             self.assertEqual(xml.with_suffix('.json'), Path(args[args.index('--output') + 1]))
@@ -131,7 +132,9 @@ class DataActionTests(unittest.TestCase):
             self.assertIn('--xsd', conversion_args(settings, xml, bill_id='All'))
             self.assertNotIn('--extract', conversion_args(settings, xml, bill_id='All'))
             output = xml.with_suffix('.json')
-            self.assertEqual([root / 'one.json', output], converted_paths('Converted XML to JSON [billId=one]: one.json', output))
+            output.write_text('{}')
+            self.assertEqual([root / 'input-one.json'], converted_paths(
+                'Converted XML to JSON [billId=one]: input-one.json', output))
 
     def test_sample_and_resolve_menu_states_dialog_and_report_save(self):
         from atool_qt.window import WorkspaceWindow

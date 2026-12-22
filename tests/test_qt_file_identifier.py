@@ -99,6 +99,7 @@ class IdentifierInterfaceTests(unittest.TestCase):
         self.assertEqual(str(xml), command[command.index('--input') + 1])
         self.assertEqual(str(xsd), command[command.index('--xsd') + 1])
         output = Path(command[command.index('--output') + 1])
+        self.assertEqual('a.json', output.name)
         self.assertEqual(root, output.parent.parent)
         self.assertTrue(output.parent.name.startswith('Converted JSON-'))
         first, second = [output.with_name(f'{output.stem}-{suffix}.json') for suffix in ('one', 'two')]
