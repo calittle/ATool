@@ -1,7 +1,8 @@
 """Consistent interactive columns with optional default sorting."""
 from PySide6.QtCore import QEvent, QObject, QTimer, Qt
 from PySide6.QtGui import QColor, QPalette, QPen
-from PySide6.QtWidgets import QHeaderView, QStyle, QStyledItemDelegate, QTreeWidgetItem
+from PySide6.QtWidgets import (QHeaderView, QStyle, QStyledItemDelegate, QStyleFactory,
+                               QStyleOptionViewItem, QTreeWidgetItem)
 
 SELECTION_COLOR = '#E3D2FF'
 SELECTION_OUTLINE = '#7950B3'
@@ -62,6 +63,14 @@ class GridColumnFill(QObject):
 
 
 class StatusDelegate(QStyledItemDelegate):
+    def __init__(self, tree):
+        super().__init__(tree)
+        # Qt's macOS style leaves item-view checkbox indicators blank.
+        self.check_style = None
+        if tree.style().name() == 'macos':
+            self.check_style = QStyleFactory.create('Fusion')
+            self.check_style.setParent(self)
+
     def initStyleOption(self, option, index):
         super().initStyleOption(option, index)
         foreground = index.data(Qt.ItemDataRole.ForegroundRole)
@@ -71,6 +80,20 @@ class StatusDelegate(QStyledItemDelegate):
 
     def paint(self, painter, option, index):
         super().paint(painter, option, index)
+        if self.check_style is not None and index.data(Qt.ItemDataRole.CheckStateRole) is not None:
+            check = QStyleOptionViewItem(option)
+            self.initStyleOption(check, index)
+            style = self.parent().style()
+            check.rect = style.subElementRect(QStyle.SubElement.SE_ItemViewItemCheckIndicator,
+                                              check, self.parent())
+            check.state &= ~(QStyle.StateFlag.State_HasFocus | QStyle.StateFlag.State_Selected)
+            check.state |= {
+                Qt.CheckState.Unchecked: QStyle.StateFlag.State_Off,
+                Qt.CheckState.PartiallyChecked: QStyle.StateFlag.State_NoChange,
+                Qt.CheckState.Checked: QStyle.StateFlag.State_On,
+            }[check.checkState]
+            self.check_style.drawPrimitive(QStyle.PrimitiveElement.PE_IndicatorItemViewItemCheck,
+                                           check, painter, self.parent())
         if option.state & QStyle.StateFlag.State_Selected:
             painter.save()
             painter.setPen(QPen(QColor(SELECTION_OUTLINE), 1))

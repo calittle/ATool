@@ -10,7 +10,8 @@ from atool_qt.session import PackageSession
 
 try:
     from PySide6.QtCore import QSettings, Qt
-    from PySide6.QtWidgets import QApplication
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication, QStyle, QStyleOptionViewItem
 except ImportError:
     QApplication = None
 
@@ -147,6 +148,37 @@ class FavoritesTests(unittest.TestCase):
                 tree.header().sectionClicked.emit(0)
                 names = [tree.topLevelItem(row).text(0) for row in range(tree.topLevelItemCount())]
                 self.assertEqual(names, sorted(names))
+
+    def test_favorite_checkboxes_render_and_are_clickable(self):
+        self.window.resize(1440, 900)
+        for kind, column in (('fields', 3), ('clauses', 2)):
+            with self.subTest(kind=kind):
+                dock = self.window.docks[kind]
+                dock.show()
+                dock.raise_()
+                self.app.processEvents()
+                tree = getattr(self.window, kind).tree
+                item = tree.topLevelItem(0)
+                index = tree.indexFromItem(item, column)
+                option = QStyleOptionViewItem()
+                option.initFrom(tree)
+                option.rect = tree.visualRect(index)
+                option.widget = tree
+                tree.itemDelegate().initStyleOption(option, index)
+                indicator = tree.style().subElementRect(QStyle.SubElement.SE_ItemViewItemCheckIndicator,
+                                                        option, tree)
+                self.assertFalse(indicator.isEmpty())
+                self.assertTrue(tree.viewport().rect().contains(indicator))
+
+                unchecked = tree.viewport().grab(indicator).toImage()
+                item.setCheckState(column, Qt.CheckState.Checked)
+                checked = tree.viewport().grab(indicator).toImage()
+                self.assertNotEqual(unchecked, checked)
+                self.assertEqual(self.window.package_favorites()[kind], [item.text(0)])
+
+                QTest.mouseClick(tree.viewport(), Qt.MouseButton.LeftButton, pos=indicator.center())
+                self.assertEqual(item.checkState(column), Qt.CheckState.Unchecked)
+                self.assertEqual(self.window.package_favorites()[kind], [])
 
     def test_click_opens_raw_name_and_clears_manager_filters(self):
         self.favorite('fields', 'missing')
