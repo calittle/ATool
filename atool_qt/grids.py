@@ -1,4 +1,4 @@
-"""Consistent interactive columns without changing source order on initial display."""
+"""Consistent interactive columns with optional default sorting."""
 from PySide6.QtCore import QEvent, QObject, QTimer, Qt
 from PySide6.QtGui import QColor, QPalette, QPen
 from PySide6.QtWidgets import QHeaderView, QStyle, QStyledItemDelegate, QTreeWidgetItem
@@ -86,7 +86,7 @@ class StatusDelegate(QStyledItemDelegate):
             painter.restore()
 
 
-def configure_grid(tree):
+def configure_grid(tree, *, default_sort_column=None):
     tree.setItemDelegate(StatusDelegate(tree))
     tree.setStyleSheet(f'QTreeView::item:selected {{ background-color: {SELECTION_COLOR}; }}')
     header = tree.header()
@@ -107,3 +107,5 @@ def configure_grid(tree):
         header.setSortIndicatorShown(True)
 
     header.sectionClicked.connect(sort_column)
+    if default_sort_column is not None:
+        sort_column(default_sort_column)

@@ -89,14 +89,14 @@ def line_box() -> QLineEdit:
     return box
 
 
-def table(headers: list[str], tree_class=QTreeWidget) -> QTreeWidget:
+def table(headers: list[str], tree_class=QTreeWidget, *, default_sort_column=None) -> QTreeWidget:
     tree = tree_class()
     tree.setHeaderLabels(headers)
     tree.setAlternatingRowColors(True)
     tree.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
     tree.setUniformRowHeights(True)
     tree.setRootIsDecorated(False)
-    configure_grid(tree)
+    configure_grid(tree, default_sort_column=default_sort_column)
     tree.setColumnWidth(0, 260)
     tree.setMinimumSize(200, 120)
     return tree
@@ -968,6 +968,21 @@ class ClausePanel(QWidget):
         self.expression.setPlainText(record["expression"])
 
 
+class DataNodeItem(QTreeWidgetItem):
+    @staticmethod
+    def path_sort_key(path):
+        parts = re.split(r'([0-9]+)', path.casefold())
+        # Compare digit runs by numeric magnitude, including long numeric keys.
+        digits = (part.lstrip('0') for part in parts[1::2])
+        parts[1::2] = [(len(part), part) for part in digits]
+        return parts
+
+    def __lt__(self, other):
+        if self.treeWidget().sortColumn() == 0:
+            return self.path_sort_key(self.text(0)) < self.path_sort_key(other.text(0))
+        return super().__lt__(other)
+
+
 class DataPanel(DataEditing, QWidget):
     validation_changed = Signal(str, object)
     message = Signal(str)
@@ -1003,7 +1018,7 @@ class DataPanel(DataEditing, QWidget):
         path_row.addWidget(copy_button)
         layout.addLayout(path_row)
         self.splitter = splitter = QSplitter()
-        self.tree = table(["Path", "Value"])
+        self.tree = table(["Path", "Value"], default_sort_column=0)
         self.tree.header().setSectionResizeMode(0, QHeaderView.ResizeMode.Interactive)
         self.tree.header().resizeSection(0, 300)
         self.tree.setRootIsDecorated(True)
@@ -1095,7 +1110,7 @@ class DataPanel(DataEditing, QWidget):
     def node(self, path: str, value: object) -> QTreeWidgetItem:
         preview = (f"{len(value)} items" if isinstance(value, (dict, list)) else
                    json.dumps(value[:120] if isinstance(value, str) else value, ensure_ascii=False))
-        item = QTreeWidgetItem([display_path(path), preview[:120]])
+        item = DataNodeItem([display_path(path), preview[:120]])
         item.setToolTip(0, path)
         # Keep Python values intact: QVariant conversion can reorder object keys.
         self.values[path] = value

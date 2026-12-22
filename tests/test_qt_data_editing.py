@@ -50,6 +50,28 @@ class DataEditingTests(unittest.TestCase):
         self.assertIsNotNone(editor)
         return editor
 
+    def test_path_sorts_nodes_and_search_results_by_default(self):
+        payload = {'zebra': 'match', 'item10': 'match', 'items': list(range(12)),
+                   'item2': 'match', 'Alpha': 'match'}
+        self.panel.set_data(payload)
+        tree = self.panel.tree
+        self.assertEqual(tree.header().sortIndicatorSection(), 0)
+        self.assertEqual(tree.header().sortIndicatorOrder(), Qt.SortOrder.AscendingOrder)
+        root = tree.topLevelItem(0)
+        self.assertEqual([root.child(i).text(0) for i in range(root.childCount())],
+                         ['Alpha', 'item2', 'item10', 'items', 'zebra'])
+        array = root.child(3)
+        array.setExpanded(True)
+        self.assertEqual([array.child(i).text(0) for i in range(array.childCount())],
+                         [f'[{i}]' for i in range(12)])
+        self.assertEqual(list(self.panel.payload), ['zebra', 'item10', 'items', 'item2', 'Alpha'])
+
+        self.panel.mode.setCurrentText('Full Text')
+        self.panel.search.setText('match')
+        self.panel.run_search()
+        self.assertEqual([tree.topLevelItem(i).text(0) for i in range(tree.topLevelItemCount())],
+                         ['$.Alpha', '$.item2', '$.item10', '$.zebra'])
+
     def test_double_click_edits_full_string_without_quotes_and_supports_undo(self):
         original = 'CHINESE' + 'x' * 43
         self.panel.set_data({'language': original})

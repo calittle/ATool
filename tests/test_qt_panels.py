@@ -221,8 +221,8 @@ class PanelTests(unittest.TestCase):
             self.assertFalse(self.window.docks[key].isFloating())
         browser = self.window.data
         root = browser.tree.topLevelItem(0)
-        self.assertEqual('odd.key', root.child(0).text(0))
-        array = root.child(0)
+        self.assertEqual(['huge', 'null', 'odd.key'], [root.child(i).text(0) for i in range(root.childCount())])
+        array = root.child(2)
         array.setExpanded(True)
         first = array.child(0)
         self.assertEqual('[0]', first.text(0))
