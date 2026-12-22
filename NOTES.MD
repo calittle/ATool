@@ -1,5 +1,13 @@
 # ATool Release Notes
 
+## v2.10.4
+
+Changes since the published v2.10.3 release (`d2c739a`).
+
+- Restore the **Favorite** checkboxes in Field Manager and Clause Manager on
+  macOS. Both checked and unchecked states are visible, so you can see and
+  change which fields and clauses appear in Favorites Manager.
+
 ## v2.10.3
 
 Changes since the published v2.10.2 release (`995e714`).
