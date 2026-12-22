@@ -15,7 +15,7 @@ from atool_qt.clause_usage import condition_targets, trigger_proposals, usage_re
 def clause_session():
     return PackageSession.from_payload({'Documents': [
         {'$$Id': 'Exact', 'Condition': '@.flag == true', 'Layouts': [{'$$Id': 'L', 'Condition': '@.flag == true',
-            'Contents': [{'$$Id': 'C', 'Condition': '@.unknown == true', 'Iteration': {'Path': '$.rows',
+            'Contents': [{'$$Id': 'C', 'Condition': '@.flag == true && @.unknown == true', 'Iteration': {'Path': '$.rows',
                 'Condition': '@.flag == true', 'Fields': [{'Name': 'F', 'Path': '$.value', 'Condition': '@.flag == true'}]}}]}]},
         {'$$Id': 'Dependent', 'Condition': '(@.flag == true) && @.balance > 0'},
         {'$$Id': 'Embedded', 'Condition': '@.flag == true && @.other == true'}], 'Fields': [],
@@ -28,29 +28,37 @@ class ClauseUsageTests(unittest.TestCase):
         session = clause_session()
         with patch('atool_qt.diagnostics.ConditionDiagnostics.explain', side_effect=AssertionError('No mapping')):
             results = usage_results(session, 'Has Flag')
-        self.assertEqual({'Document', 'Layout', 'Iteration', 'Field'}, {row['kind'] for row in results})
+        self.assertEqual({'Document', 'Layout', 'Content', 'Iteration', 'Field'}, {row['kind'] for row in results})
         doc_types = {row['document_name']: row['match_type'] for row in results if row['kind'] == 'Document'}
         self.assertEqual({'Exact': 'Exact clause', 'Dependent': 'Dependent clause', 'Embedded': 'Embedded clause'}, doc_types)
         self.assertTrue(next(row for row in results if row['document_name'] == 'Exact')['exact'])
         self.assertEqual({'Content', 'Document'}, {row['kind'] for row in usage_results(session, raw_only=True)})
         self.assertEqual(7, len(condition_targets(session)))
 
-    def test_update_proposals_preserve_raw_and_only_update_documents(self):
+    def test_update_proposals_preserve_raw_and_update_document_layout_and_content_triggers(self):
         session = clause_session()
         editor = PackageEditor(session)
         old = copy.deepcopy(session.clauses)
         new = copy.deepcopy(old)
         new[0]['expression'] = '@.flag == false'
         proposals = trigger_proposals(session, old, new, 'Has Flag')
-        self.assertEqual(3, len(proposals))
-        self.assertTrue(all(row['kind'] == 'Document' for row in proposals))
-        self.assertIn('@.other == true', proposals[2]['new_condition'])
+        self.assertCountEqual(['Document', 'Document', 'Document', 'Layout', 'Content'],
+                              [row['kind'] for row in proposals])
+        embedded = next(row for row in proposals if row['document_name'] == 'Embedded')
+        self.assertIn('@.other == true', embedded['new_condition'])
+        before = copy.deepcopy(session.payload)
         editor.save_clause('Has Flag', 'Has Flag', '', '@.flag == false')
         editor.apply_trigger_proposals(proposals)
         self.assertIn('@.flag == false', session.documents[0]['condition'])
-        self.assertEqual('@.flag == true', session.documents[0]['source']['Layouts'][0]['Condition'])
+        layout = session.documents[0]['source']['Layouts'][0]
+        content = layout['Contents'][0]
+        self.assertIn('@.flag == false', layout['Condition'])
+        self.assertIn('@.flag == false', content['Condition'])
+        self.assertIn('@.unknown == true', content['Condition'])
+        self.assertEqual('@.flag == true', content['Iteration']['Condition'])
+        self.assertEqual('@.flag == true', content['Iteration']['Fields'][0]['Condition'])
         editor.undo()
-        self.assertEqual('@.flag == true', session.documents[0]['condition'])
+        self.assertEqual(before, session.payload)
         self.assertEqual('@.flag == false', session.clauses[0]['expression'])
         editor.undo()
         self.assertFalse(editor.dirty)
@@ -61,7 +69,7 @@ class ClauseUsageTests(unittest.TestCase):
         new = copy.deepcopy(session.clauses)
         new[0]['expression'] = '@.flag == false'
         proposals = trigger_proposals(session, session.clauses, new, 'Has Flag')
-        editor.update_record(session.documents[1], {'Condition': '@.different == true'}, 'documents')
+        editor.update_layout(session.documents[0], 'layout/0/Contents/0', {'Condition': '@.different == true'})
         before = editor.snapshot()
         with self.assertRaisesRegex(ValueError, 'changed'):
             editor.apply_trigger_proposals(proposals)
@@ -91,11 +99,19 @@ class ClauseUsageInterfaceTests(unittest.TestCase):
             window.clauses.expression.setPlainText('@.flag == false')
             window.update_clause_triggers()
             dialog = window.trigger_dialog
-            self.assertEqual(3, dialog.tree.topLevelItemCount())
+            self.assertEqual(5, dialog.tree.topLevelItemCount())
+            dialog.kind_filter.setCurrentText('Content')
+            self.assertEqual(1, dialog.tree.topLevelItemCount())
+            dialog.select_owner()
+            self.assertEqual('Content', window.layout_selection()[1]['kind'])
+            dialog.apply_current()
+            self.assertEqual('Applied', dialog.current()['status'])
+            self.assertTrue(all(row['status'] == 'Pending' for row in dialog.results if row['kind'] != 'Content'))
+            dialog.kind_filter.setCurrentText('Layout')
             dialog.skip_current()
             dialog.apply_all()
             self.assertEqual(1, sum(row['status'] == 'Skipped' for row in dialog.results))
-            self.assertEqual(2, sum(row['status'] == 'Applied' for row in dialog.results))
+            self.assertEqual(4, sum(row['status'] == 'Applied' for row in dialog.results))
             dialog.close()
             window.editor.saved = window.editor.snapshot()
             window.close()
@@ -125,6 +141,7 @@ class ClauseUsageInterfaceTests(unittest.TestCase):
 
     def test_trigger_buttons_advance_pending_and_disable_when_finished(self):
         window,dialog=self.dialog_fixture()
+        self.assertEqual('Cancel', dialog.dismiss_button.text())
         first=dialog.current()
         dialog.buttons['Skip'].click()
         self.assertEqual(first['status'],'Skipped')
@@ -137,18 +154,45 @@ class ClauseUsageInterfaceTests(unittest.TestCase):
         self.assertFalse(dialog.buttons['Apply Current'].isEnabled())
         self.assertFalse(dialog.buttons['Skip'].isEnabled())
         self.assertFalse(dialog.buttons['Apply All'].isEnabled())
+        self.assertEqual('Close', dialog.dismiss_button.text())
+
+    def test_empty_trigger_dialog_starts_with_close(self):
+        _, dialog = self.dialog_fixture()
+        dialog.results.clear()
+        dialog.populate()
+        self.assertEqual('Close', dialog.dismiss_button.text())
 
     def test_apply_all_updates_valid_triggers_and_reports_changed_preview(self):
         from PySide6.QtWidgets import QMessageBox
         window,dialog=self.dialog_fixture()
-        stale=dialog.results[0]
+        stale=next(row for row in dialog.results if row['kind']=='Layout')
         record=next(row for row in window.session.documents if row['name']==stale['document_name'])
-        window.editor.update_record(record,{'Condition':'@.changed == true'},'documents')
+        window.editor.update_layout(record,stale['key'],{'Condition':'@.changed == true'})
         with patch.object(QMessageBox,'warning') as warning:dialog.buttons['Apply All'].click()
         warning.assert_called_once()
         self.assertEqual(stale['status'],'Pending')
-        self.assertEqual(sum(row['status']=='Applied' for row in dialog.results),2)
-        self.assertEqual(next(row for row in window.session.documents if row['name']==stale['document_name'])['condition'],'@.changed == true')
+        self.assertEqual(sum(row['status']=='Applied' for row in dialog.results),4)
+        self.assertEqual(stale['source']['Condition'],'@.changed == true')
+
+    def test_preview_follows_moved_content_and_rejects_replacement_layout(self):
+        from PySide6.QtWidgets import QMessageBox
+        window, dialog = self.dialog_fixture()
+        layout = next(row for row in dialog.results if row['kind'] == 'Layout')
+        content = next(row for row in dialog.results if row['kind'] == 'Content')
+        layouts = window.session.documents[0]['source']['Layouts']
+        replacement = copy.deepcopy(layouts[0])
+        moved_contents = layouts.pop()['Contents']
+        layouts.extend([replacement, {'$$Id': 'New', 'Contents': moved_contents}])
+        window.editor.rebuild()
+        window.refresh_edit()
+        with patch.object(QMessageBox, 'warning') as warning:
+            dialog.apply_all()
+        warning.assert_called_once()
+        self.assertEqual('Pending', layout['status'])
+        self.assertEqual('@.flag == true', replacement['Condition'])
+        self.assertEqual('Applied', content['status'])
+        self.assertIn('@.flag == false', moved_contents[0]['Condition'])
+        self.assertIn('@.flag == true', replacement['Contents'][0]['Condition'])
 
     def test_changed_current_trigger_requires_explicit_override_and_keeps_undo(self):
         from PySide6.QtWidgets import QMessageBox

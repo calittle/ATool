@@ -467,19 +467,24 @@ class PackageEditor:
         return match
 
     def apply_trigger_proposals(self, proposals):
-        sources = []
+        from .clauses import ClauseComposer
+        from .clause_usage import live_trigger_targets
+
+        canonical = ClauseComposer._canonical_condition_expression
+        targets = live_trigger_targets(self.session)
+        updates = []
         for proposal in proposals:
-            record = next((row for row in self.session.documents if row['name'] == proposal['document_name'] and row.get('in_at')), None)
-            from .clauses import ClauseComposer
-            canonical=ClauseComposer._canonical_condition_expression
-            if record is None or canonical(record['source'].get('Condition', '')) != canonical(proposal['old_condition']):
-                raise ValueError(f"The trigger for {proposal['document_name']} changed. Rebuild the proposals before applying.")
-            sources.append((record['source'], proposal['new_condition']))
+            target = targets.get((proposal['kind'], id(proposal['source'])))
+            if target is None or canonical(target['condition']) != canonical(proposal['old_condition']):
+                raise ValueError(f"The trigger for {proposal['owner']} changed or was removed. Rebuild the proposals before applying.")
+            updates.append((target, proposal['new_condition']))
+
         def apply():
-            for source, condition in sources:
-                source['Condition'] = condition
-                self.touch(source)
-        self.change('Update document triggers', apply)
+            for target, condition in updates:
+                target['source']['Condition'] = condition
+                self.touch(target['document_source'])
+
+        self.change('Update triggers', apply)
 
     def set_always_trigger(self, record, value):
         row = self.association_for(record)

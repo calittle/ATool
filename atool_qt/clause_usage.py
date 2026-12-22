@@ -12,17 +12,21 @@ from PySide6.QtWidgets import (QComboBox, QDialog, QHBoxLayout, QLabel, QPlainTe
 from .clauses import ClauseComposer
 
 
+TRIGGER_KINDS = {'Document', 'Layout', 'Content'}
+
+
 def clause_token(name):
     return name if re.fullmatch(r'[A-Za-z_][A-Za-z0-9_-]*', name) else f'CLAUSE{{{name}}}'
 
 
-def condition_targets(session):
+def condition_targets(session, *, include_empty=False):
     targets = []
     def add(document, source, kind, key, owner):
         condition = str(source.get('Condition', '')).strip()
-        if condition:
+        if condition or include_empty:
             targets.append({'document_name': document['name'], 'kind': kind, 'key': key,
-                            'owner': owner, 'condition': condition, 'source': source})
+                            'owner': owner, 'condition': condition, 'source': source,
+                            'document_source': document['source']})
         groups = (('Layouts', 'Layout'), ('Contents', 'Content'), ('Content', 'Content'),
                   ('contents', 'Content'), ('content', 'Content'), ('Fields', 'Field'), ('fields', 'Field'))
         seen = set()
@@ -45,6 +49,11 @@ def condition_targets(session):
         if document.get('in_at', True):
             add(document, document['source'], 'Document', None, document['name'])
     return targets
+
+
+def live_trigger_targets(session):
+    return {(target['kind'], id(target['source'])): target
+            for target in condition_targets(session, include_empty=True) if target['kind'] in TRIGGER_KINDS}
 
 
 def usage_results(session, clause_name='', raw_only=False):
@@ -78,7 +87,7 @@ def trigger_proposals(session, old_entries, new_entries, changed_name):
     impacted = composer._find_impacted_clause_names(old_entries, new_entries, changed_clause_name=changed_name)
     proposals = []
     for target in condition_targets(session):
-        if target['kind'] != 'Document':
+        if target['kind'] not in TRIGGER_KINDS:
             continue
         try:
             compose, _, _ = composer.compose(target['condition'], old_entries)
@@ -141,10 +150,9 @@ class ConditionUsageDialog(QDialog):
                 button.clicked.connect(callback)
                 self.buttons[title] = button
                 actions.addWidget(button)
-        if updates:
-            cancel = QPushButton('Cancel')
-            cancel.clicked.connect(self.close)
-            actions.addWidget(cancel)
+            self.dismiss_button = QPushButton('Cancel')
+            self.dismiss_button.clicked.connect(self.close)
+            actions.addWidget(self.dismiss_button)
         layout.addLayout(actions)
         self.kind_filter.currentTextChanged.connect(self.populate)
         self.tree.currentItemChanged.connect(self.display)
@@ -164,7 +172,7 @@ class ConditionUsageDialog(QDialog):
         restored=next((self.tree.topLevelItem(index) for index in range(self.tree.topLevelItemCount()) if self.tree.topLevelItem(index).data(0,Qt.ItemDataRole.UserRole)==selected),self.tree.topLevelItem(0))
         self.tree.setCurrentItem(restored)
         pending = sum(result.get('status') == 'Pending' for result in self.results)
-        self.summary.setText(f'{len(self.results)} document triggers; {pending} pending' if self.updates else f'{self.tree.topLevelItemCount()} condition owners')
+        self.summary.setText(f'{len(self.results)} triggers; {pending} pending' if self.updates else f'{self.tree.topLevelItemCount()} condition owners')
         self.display()
 
     def current(self):
@@ -179,7 +187,9 @@ class ConditionUsageDialog(QDialog):
         if self.updates:
             for title in ('Apply Current','Skip'):
                 self.buttons[title].setEnabled(bool(result and result['status']=='Pending'))
-            self.buttons['Apply All'].setEnabled(any(row['status']=='Pending' for row in self.results))
+            has_pending = any(row['status'] == 'Pending' for row in self.results)
+            self.buttons['Apply All'].setEnabled(has_pending)
+            self.dismiss_button.setText('Cancel' if has_pending else 'Close')
 
     def step(self, direction):
         index = self.tree.indexOfTopLevelItem(self.tree.currentItem()) + direction
@@ -191,10 +201,14 @@ class ConditionUsageDialog(QDialog):
             return
         result = self.current()
         if result:
-            targets=condition_targets(self.workspace.session)
-            target=next((row for row in targets if row['source'] is result['source']),None)
-            if target is None:
-                target=next((row for row in targets if row['owner']==result['owner'] and row['kind']==result['kind'] and row['document_name']==result['document_name']),None)
+            if self.updates:
+                target = live_trigger_targets(self.workspace.session).get((result['kind'], id(result['source'])))
+            else:
+                targets = condition_targets(self.workspace.session)
+                target = next((row for row in targets if row['source'] is result['source']), None)
+                if target is None:
+                    target = next((row for row in targets if row['owner'] == result['owner'] and
+                                   row['kind'] == result['kind'] and row['document_name'] == result['document_name']), None)
             if target is None:
                 self.workspace.report_error('Clause Usage','This condition owner no longer exists. Refresh the usage results.')
                 return
@@ -215,10 +229,6 @@ class ConditionUsageDialog(QDialog):
             return False
         return True
 
-    def current_trigger(self, result):
-        record=next((row for row in self.workspace.session.documents if row['name']==result['document_name'] and row.get('in_at',True)),None)
-        return str(record['source'].get('Condition','')) if record else None
-
     def select_next_pending(self):
         count=self.tree.topLevelItemCount()
         start=self.tree.indexOfTopLevelItem(self.tree.currentItem())
@@ -233,11 +243,10 @@ class ConditionUsageDialog(QDialog):
             return False
         pending = [result for result in results if result['status'] == 'Pending']
         if pending and self.workspace.edit(lambda: self.workspace.editor.apply_trigger_proposals(pending)):
-            for result in pending:
-                result['status'] = 'Applied'
-                original=next((row for row in self.results if row['document_name']==result['document_name']),None)
-                if original is not None:
-                    original['status']='Applied'
+            applied = {id(result['source']) for result in pending}
+            for result in self.results:
+                if id(result['source']) in applied:
+                    result['status'] = 'Applied'
             self.populate()
             self.select_next_pending()
             return True
@@ -247,14 +256,15 @@ class ConditionUsageDialog(QDialog):
         result = self.current()
         if not result or result['status']!='Pending' or not self.valid_context():
             return
-        current=self.current_trigger(result)
-        if current is None:
-            self.workspace.report_error('Update Triggers','The document no longer exists. Rebuild these proposals.')
+        target = live_trigger_targets(self.workspace.session).get((result['kind'], id(result['source'])))
+        if target is None:
+            self.workspace.report_error('Update Triggers', 'The trigger owner no longer exists. Rebuild these proposals.')
             return
+        current = target['condition']
         canonical=ClauseComposer._canonical_condition_expression
         proposal=result
         if canonical(current)!=canonical(result['old_condition']):
-            if QMessageBox.question(self,'Update Document Triggers',f"The trigger for {result['document_name']} changed after this preview. Apply the proposed trigger anyway?",QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No)!=QMessageBox.StandardButton.Yes:
+            if QMessageBox.question(self,'Update Triggers',f"The trigger for {target['owner']} changed after this preview. Apply the proposed trigger anyway?",QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No)!=QMessageBox.StandardButton.Yes:
                 return
             proposal={**result,'old_condition':current}
         self.apply_results([proposal])
@@ -270,12 +280,17 @@ class ConditionUsageDialog(QDialog):
         if not self.valid_context():
             return
         canonical=ClauseComposer._canonical_condition_expression
-        pending=[result for result in self.results if result['status']=='Pending']
-        valid=[result for result in pending if self.current_trigger(result) is not None and canonical(self.current_trigger(result))==canonical(result['old_condition'])]
+        targets = live_trigger_targets(self.workspace.session)
+        pending = [result for result in self.results if result['status'] == 'Pending']
+        valid = []
+        for result in pending:
+            target = targets.get((result['kind'], id(result['source'])))
+            if target is not None and canonical(target['condition']) == canonical(result['old_condition']):
+                valid.append(result)
         stale=len(pending)-len(valid)
         self.apply_results(valid)
         if stale:
-            QMessageBox.warning(self,'Update Document Triggers',f'Skipped {stale} trigger updates because their current triggers no longer match the preview. Rebuild proposals or review each changed trigger.')
+            QMessageBox.warning(self,'Update Triggers',f'Skipped {stale} trigger updates because their owners were removed or their conditions changed after the preview. Rebuild proposals or review each changed trigger.')
 
 
 class ClauseUsageActions:
@@ -308,6 +323,6 @@ class ClauseUsageActions:
             return
         if not self.edit(lambda: self.editor.save_clause(record['name'], new_name, self.clauses.description.text(), self.clauses.expression.toPlainText())):
             return
-        dialog = ConditionUsageDialog(self, proposals, f'Update Document Triggers: {new_name}', updates=True)
+        dialog = ConditionUsageDialog(self, proposals, f'Update Triggers: {new_name}', updates=True)
         self.trigger_dialog = dialog
         dialog.show()

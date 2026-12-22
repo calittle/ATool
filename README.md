@@ -1173,14 +1173,14 @@ Cycle detection is enabled (for example `A -> B -> A` is rejected).
 - Unmatched parts are kept as `RAW{...}` fragments.
 - Applying composed output writes valid raw OCCS condition (`$[?(...)]`) to the selected target.
 
-### Updating Document Triggers From a Clause
+### Updating Triggers From a Clause
 
-- Edit the clause expression, then click `Update Triggers...`.
-- ATool saves the clause and scans document triggers for the old clause expansion.
-- Matching documents are shown in a review queue with current/proposed trigger text.
-- Use `Apply This` or `Skip` to review iteratively.
+- Edit the clause expression, then click `Update Triggers`.
+- ATool saves the clause and scans Document, Layout, and Content triggers for the old clause expansion.
+- Review the current and proposed conditions in the results. Use the type filter to narrow the list and `Select Owner` to open the selected trigger's owner.
+- Use `Apply Current` or `Skip` to review each proposal.
 - Use `Apply All` to apply every pending exact, embedded, and dependent-clause proposal.
-- If a document condition changed after the preview was built, bulk apply skips it for review.
+- Bulk apply skips triggers whose conditions changed or whose owners were removed after the preview.
 
 ## Best Practices for Clause Management
 

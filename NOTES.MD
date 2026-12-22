@@ -1,5 +1,16 @@
 # ATool Release Notes
 
+## v2.10.3
+
+Changes since the published v2.10.2 release (`995e714`).
+
+- Clause Manager's **Update Triggers** now finds affected Layout and Content
+  triggers alongside Document triggers. Filter the review queue by type,
+  compare current and proposed conditions, and apply updates individually
+  or in bulk. Bulk apply skips triggers edited or removed since the preview.
+- The trigger review shows **Close** when there are no pending proposals,
+  including when the search finds no matches. Closing keeps applied changes.
+
 ## v2.10.2
 
 Changes since the published v2.10.1 release (`5117f02`).
